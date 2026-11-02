@@ -28,7 +28,7 @@ function updateStatus(ctx: ExtensionContext, modelId: string | undefined): void 
     if (!hasProxy) status += " ❌";
   }
 
-  ctx.ui.setStatus("proxy-status", status);
+  ctx.ui.setStatus("model-status", status);
 }
 
 export default function (pi: ExtensionAPI) {
@@ -36,6 +36,6 @@ export default function (pi: ExtensionAPI) {
   pi.on("model_select", (event, ctx) => updateStatus(ctx, event.model.id));
   pi.on("before_agent_start", (_event, ctx) => updateStatus(ctx, ctx.model?.id));
   pi.on("session_shutdown", (_event, ctx) => {
-    if (ctx.mode === "tui") ctx.ui.setStatus("proxy-status", undefined);
+    if (ctx.mode === "tui") ctx.ui.setStatus("model-status", undefined);
   });
 }
