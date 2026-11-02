@@ -59,3 +59,19 @@ correctly regardless of where pi is started.
 | File | Description | Entry points |
 |------|-------------|--------------|
 | `write-guard.ts` | Confirm `write` / `edit` when the target file is outside the working directory | `/toggle-write-guard` |
+| `proxy-status.ts` | Show `😸` in the bottom status area when `HTTP_PROXY` or `http_proxy` is non-empty | Session start |
+
+### Proxy status
+
+`proxy-status.ts` checks the Pi process environment once on session start,
+including after `/reload`. It displays nothing when both variables are empty
+or unset. It does not validate the proxy address, test connectivity, or change
+proxy settings. Only interactive TUI mode displays the status.
+
+To try it from the repository root:
+
+```bash
+pi -e ./pi_extensions/proxy-status.ts
+```
+
+Use either install method above with `proxy-status.ts` to load it persistently.
