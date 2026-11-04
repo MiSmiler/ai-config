@@ -1,3 +1,7 @@
+/**
+ * Shows GPT and DeepSeek badges in the status bar, with an HTTP proxy warning
+ * for GPT. Badge colors stay independent of the active theme. TUI mode only.
+ */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getTerminalColorMode, rgbColor, styleText } from "@earendil-works/pi-tui";
 

@@ -1,3 +1,8 @@
+/**
+ * Requires confirmation before the write and edit tools modify files outside
+ * the working directory in TUI mode. Does not inspect shell commands.
+ * Toggle with /toggle-write-guard; enabled at each session start.
+ */
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";

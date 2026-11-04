@@ -14,6 +14,6 @@ Self-used skills for the `pi` coding agent, plus the prompts and extensions buil
 ## Also here
 
 - **`prompts/`** — pi prompt templates: `/summary-for-next`, `/git-commit-staged`, `/git-message`.
-- **`pi_extensions/`** — source for two self-developed pi extensions, installed by absolute path rather than discovered; the install steps are in [the extension README](./pi_extensions/README.md).
+- **`pi_extensions/`** — source for self-developed and forked pi extensions, installed by absolute path rather than discovered; the install steps are in [the extension README](./pi_extensions/README.md).
 - **`DEV_AGENTS.md`** — agent instructions for development in this repo.
 - **`USER_AGENTS.md`** — my user-level set: copy it to `~/.pi/agent/AGENTS.md` so it applies to every repo (language, Markdown formatting, presenting options).

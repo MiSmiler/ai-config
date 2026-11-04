@@ -1,6 +1,6 @@
 # pi_extensions
 
-Source code for self-developed pi coding-agent extensions.
+Source code for self-developed and forked pi coding-agent extensions.
 
 These files are **not auto-loaded** from this directory. Install each extension
 with one of the methods below.
