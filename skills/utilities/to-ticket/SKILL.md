@@ -30,9 +30,15 @@ Describe the capabilities the task requires without assuming the recipient has t
 
 Write `.scratch/<descriptive-task-name>.md` in the target project, creating the directory if needed. Use an unused, descriptive kebab-case filename unless the user requests updating an existing ticket. Ask if the target project is ambiguous.
 
-Use short prose, lists, and headings only where useful. Include information that changes how the recipient executes or judges the work; link to available sources instead of repeating them. Omit discussion transcripts, generic advice, empty sections, and speculative requirements.
+Use short prose, lists, and headings only where useful. Include information that changes how the recipient executes or judges the work; link to sources the recipient can access instead of repeating them. When a source is inaccessible to the recipient, include the essential information in the ticket or state the required access as a prerequisite. Omit discussion transcripts, generic advice, empty sections, and speculative requirements.
 
-Before finishing, check: can the recipient start correctly, and would removing any passage leave execution unaffected? Resolve essential gaps and remove unnecessary material. Stop once the ticket is sufficient for handoff.
+Before finishing, verify:
+
+- The recipient can locate the work and identify the prerequisites needed to start.
+- Every confirmed requirement is covered directly or through an explicit, accessible reference.
+- The recipient has enough information to carry out the assignment and determine whether the deliverable meets all confirmed requirements.
+
+Resolve essential gaps first. Then remove any passage whose removal would leave execution or acceptance unaffected. Stop once these checks pass.
 
 ## 4. Return the entry point
 
