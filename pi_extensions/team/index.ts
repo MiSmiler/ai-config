@@ -1,0 +1,167 @@
+import { join } from "node:path";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { MAX_TEXT_BYTES, TeamConnection } from "./connection.ts";
+
+const TEAM_TOOLS = new Set(["team_dispatch", "team_report"]);
+
+export default function team(pi: ExtensionAPI) {
+  let connection: TeamConnection | undefined;
+  let currentContext: ExtensionContext | undefined;
+  let previousRole: "leader" | "worker" | undefined;
+
+  function updateRole(): void {
+    const ctx = currentContext;
+    if (!ctx) return;
+    const role = connection?.role;
+    const peer = connection?.peer;
+    const active = pi.getActiveTools().filter((name) => !TEAM_TOOLS.has(name));
+    if (role === "leader") active.push("team_dispatch");
+    if (role === "worker") active.push("team_report");
+    pi.setActiveTools(active);
+    if (ctx.hasUI) {
+      ctx.ui.setStatus("team", role && peer ? `team: ${role} -> ${peer.name}` : undefined);
+      if (role && peer) ctx.ui.notify(`Team connected as ${role} to ${peer.name}.`, "info");
+      else if (previousRole) ctx.ui.notify("Team disconnected. Local worker execution was not stopped.", "warning");
+    }
+    previousRole = role;
+  }
+
+  pi.on("session_start", async (_event, ctx) => {
+    currentContext = ctx;
+    const endpoint = new TeamConnection(join(getAgentDir(), "team"), {
+      getInfo: () => ({
+        name: ctx.sessionManager.getSessionName() || ctx.sessionManager.getSessionId().slice(0, 8),
+        cwd: ctx.cwd,
+        idle: ctx.isIdle() && !ctx.hasPendingMessages(),
+      }),
+      onTask: (text) => {
+        const peer = endpoint.peer;
+        pi.sendMessage({
+          customType: "team-task",
+          content: `Task from leader ${peer?.name ?? "unknown"} (cwd: ${peer?.cwd ?? "unknown"}):\n\n${text}`,
+          display: true,
+        }, { triggerTurn: true });
+      },
+      onChange: updateRole,
+    });
+    connection = endpoint;
+    try {
+      await endpoint.start();
+      updateRole();
+    } catch (error) {
+      connection = undefined;
+      if (ctx.hasUI) ctx.ui.notify(`Could not start team: ${error instanceof Error ? error.message : String(error)}`, "error");
+    }
+  });
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    currentContext = undefined;
+    const endpoint = connection;
+    connection = undefined;
+    previousRole = undefined;
+    if (ctx.hasUI) ctx.ui.setStatus("team", undefined);
+    await endpoint?.close();
+  });
+
+  pi.on("before_agent_start", (event) => {
+    const role = connection?.role;
+    const sections = event.systemPromptOptions.sections;
+    if (role === "leader") {
+      sections.team = [
+        "You are the leader of a connected worker in another Pi session.",
+        "Use team_dispatch to delegate work. It waits for the worker's report before returning.",
+        "Write the task as plain text, including any requirements the worker needs. The worker uses its own working directory.",
+        "Use the report to continue your work. A report may describe a blocker rather than success.",
+      ].join("\n");
+      return;
+    }
+    if (role === "worker") {
+      sections.team = [
+        "You are the worker of a connected leader in another Pi session.",
+        "Execute tasks received from the leader using your own session and working directory.",
+        "Finish each delegated task by calling team_report with a concise plain-text report of results or blockers.",
+        "For a delegated task, the leader waits for team_report. A normal assistant reply does not deliver a report.",
+        "Make team_report your final action for the task. Keep execution logs in your own session.",
+      ].join("\n");
+      return;
+    }
+    delete sections.team;
+  });
+
+  pi.registerCommand("team", {
+    description: "Select another Pi instance as your worker, or show the current connection",
+    handler: async (_args, ctx) => {
+      if (!ctx.hasUI) return;
+      const endpoint = connection;
+      if (!endpoint) {
+        ctx.ui.notify("Team is unavailable. Reload the extension and try again.", "warning");
+        return;
+      }
+      if (endpoint.role) {
+        ctx.ui.notify(`Already connected as ${endpoint.role} to ${endpoint.peer?.name}. Only one leader-worker pair is supported.`, "info");
+        return;
+      }
+      if (!ctx.isIdle()) {
+        ctx.ui.notify("Wait for this instance to become idle before connecting.", "warning");
+        return;
+      }
+      try {
+        const workers = await endpoint.discover();
+        if (!workers.length) {
+          ctx.ui.notify("No idle, unconnected team instances found. Load this extension in another Pi instance first.", "info");
+          return;
+        }
+        const labels = workers.map((worker) => `${worker.name} [${worker.id.slice(0, 8)}] | ${worker.cwd}`);
+        const choice = await ctx.ui.select("Select a worker", labels);
+        if (choice === undefined || connection !== endpoint) return;
+        const worker = workers[labels.indexOf(choice)];
+        if (worker) await endpoint.connect(worker);
+      } catch (error) {
+        ctx.ui.notify(`Could not connect team: ${error instanceof Error ? error.message : String(error)}`, "error");
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "team_dispatch",
+    label: "Team Dispatch",
+    description: "Send a plain-text task to the connected worker and wait for its report. Task and report are limited to 50 KiB and 2000 lines each.",
+    promptSnippet: "Delegate a task to the connected worker and wait for its report",
+    defaultActive: false,
+    exposure: "model-only",
+    executionMode: "sequential",
+    parameters: Type.Object({
+      task: Type.String({ minLength: 1, maxLength: MAX_TEXT_BYTES, description: "Task and requirements for the worker" }),
+    }),
+    async execute(_toolCallId, params, signal, onUpdate) {
+      if (!connection) throw new Error("Team is unavailable.");
+      onUpdate?.({ content: [{ type: "text", text: "Waiting for the worker's report..." }], details: {} });
+      const report = await connection.dispatch(params.task, signal);
+      return { content: [{ type: "text", text: report }], details: {} };
+    },
+  });
+
+  pi.registerTool({
+    name: "team_report",
+    label: "Team Report",
+    description: "Send a plain-text result or blocker report to the waiting leader. Call once as the final action for a delegated task. Limited to 50 KiB and 2000 lines.",
+    promptSnippet: "Report results or blockers to the waiting leader",
+    defaultActive: false,
+    exposure: "model-only",
+    executionMode: "sequential",
+    parameters: Type.Object({
+      report: Type.String({ minLength: 1, maxLength: MAX_TEXT_BYTES, description: "Concise results or blockers for the leader" }),
+    }),
+    async execute(_toolCallId, params, signal) {
+      signal?.throwIfAborted();
+      if (!connection) throw new Error("Team is unavailable.");
+      connection.report(params.report);
+      return {
+        content: [{ type: "text", text: "Report submitted to the team connection." }],
+        details: {},
+        terminate: true,
+      };
+    },
+  });
+}
