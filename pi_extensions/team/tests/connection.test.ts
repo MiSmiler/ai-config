@@ -57,7 +57,7 @@ test("discovery finds live idle peers, excludes self, and reads current metadata
   assert.deepEqual(await leader.connection.discover(), []);
 });
 
-test("dispatch blocks until the worker explicitly reports, then permits another task", { timeout: 5000 }, async (t) => {
+test("dispatch blocks until the worker reports and settles, then permits another task", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
   await leader.connection.connect((await leader.connection.discover())[0]);
   assert.equal(leader.connection.role, "leader");
@@ -73,10 +73,17 @@ test("dispatch blocks until the worker explicitly reports, then permits another 
   assert.equal(finished, false);
   assert.deepEqual(worker.state.tasks, ["Explore authentication."]);
   worker.connection.report("Authentication starts in auth.ts.");
+  assert.equal(worker.connection.hasTask, true);
+  assert.throws(() => worker.connection.report("Duplicate report."), /already prepared/);
+  await delay(20);
+  assert.equal(finished, false);
+  worker.connection.finishTask();
   assert.equal(await report, "Authentication starts in auth.ts.");
+  assert.equal(worker.connection.hasTask, false);
   const next = leader.connection.dispatch("Explore tests.");
   await eventually(() => worker.state.tasks.length === 2);
   worker.connection.report("Tests are in auth.test.ts.");
+  worker.connection.finishTask();
   assert.equal(await next, "Tests are in auth.test.ts.");
 });
 
@@ -105,6 +112,7 @@ test("busy workers reject new tasks without losing the connection", { timeout: 5
   const report = leader.connection.dispatch("Try again.");
   await eventually(() => worker.state.tasks.length === 1);
   worker.connection.report("Done.");
+  worker.connection.finishTask();
   assert.equal(await report, "Done.");
 });
 
@@ -119,6 +127,7 @@ test("only one dispatch is allowed and only workers with a task can report", { t
   await assert.rejects(worker.connection.dispatch("Nested task."), /Connect to a worker/);
   assert.throws(() => leader.connection.report("Wrong role."), /no leader task/);
   worker.connection.report("Done.");
+  worker.connection.finishTask();
   assert.equal(await report, "Done.");
   assert.throws(() => worker.connection.report("Duplicate."), /no leader task/);
 });
@@ -158,6 +167,7 @@ test("empty and oversized messages are rejected while allowing a shorter report"
   assert.throws(() => worker.connection.report("\u00e9".repeat(MAX_TEXT_BYTES)), /50 KiB/);
   assert.throws(() => worker.connection.report("line\n".repeat(2000)), /2000 lines/);
   worker.connection.report("Short report.");
+  worker.connection.finishTask();
   assert.equal(await report, "Short report.");
 });
 
@@ -167,6 +177,25 @@ test("task injection failure is returned to the leader", { timeout: 5000 }, asyn
   await leader.connection.connect((await leader.connection.discover())[0]);
   await assert.rejects(leader.connection.dispatch("Explore."), /Cannot inject/);
   assert.throws(() => worker.connection.report("No task."), /no leader task/);
+});
+
+test("settled failures discard prepared reports and allow another task", { timeout: 5000 }, async (t) => {
+  const { leader, worker } = await fixture(t);
+  await leader.connection.connect((await leader.connection.discover())[0]);
+  const rejected = assert.rejects(leader.connection.dispatch("Explore."), /Worker failed/);
+  await eventually(() => worker.state.tasks.length === 1);
+  worker.connection.report("This result must not be delivered.");
+  worker.connection.finishTask(new Error("Worker failed."));
+  await rejected;
+  assert.equal(worker.connection.hasTask, false);
+  assert.equal(worker.connection.role, "worker");
+  const next = leader.connection.dispatch("Try a new task.");
+  await eventually(() => worker.state.tasks.length === 2);
+  worker.connection.finishTask();
+  assert.equal(worker.connection.hasTask, true);
+  worker.connection.report("Recovered.");
+  worker.connection.finishTask();
+  assert.equal(await next, "Recovered.");
 });
 
 test("stale or malformed registry entries are ignored and shutdown removes only owned records", { timeout: 5000 }, async (t) => {

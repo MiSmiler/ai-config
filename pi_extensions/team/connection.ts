@@ -61,7 +61,7 @@ interface PendingRequest {
   timer?: ReturnType<typeof setTimeout>;
 }
 
-// A task request stays open until the worker reports; control requests have short deadlines.
+// A task request stays open until the worker reports and settles; control requests have short deadlines.
 class Channel {
   private buffer = "";
   private pending = new Map<string, PendingRequest>();
@@ -174,7 +174,7 @@ export class TeamConnection {
   private link?: Link;
   private connecting = false;
   private dispatching = false;
-  private task?: { resolve(text: string): void; reject(error: Error): void };
+  private task?: { resolve(text: string): void; reject(error: Error): void; report?: string };
 
   private directory: string;
   private hooks: ConnectionHooks;
@@ -190,6 +190,10 @@ export class TeamConnection {
 
   get peer(): Peer | undefined {
     return this.link?.peer;
+  }
+
+  get hasTask(): boolean {
+    return this.task !== undefined;
   }
 
   async start(): Promise<void> {
@@ -270,10 +274,22 @@ export class TeamConnection {
 
   report(text: string): void {
     if (this.link?.role !== "worker" || !this.task) throw new Error("There is no leader task awaiting a report.");
-    requireText(text);
+    if (this.task.report !== undefined) throw new Error("A report is already prepared for this task.");
+    this.task.report = requireText(text);
+  }
+
+  // A report is only delivered once Pi settles, so the next dispatch cannot race worker cleanup.
+  finishTask(error?: Error): void {
     const task = this.task;
+    if (!task) return;
+    if (error) {
+      this.task = undefined;
+      task.reject(error);
+      return;
+    }
+    if (task.report === undefined) return;
     this.task = undefined;
-    task.resolve(text);
+    task.resolve(task.report);
   }
 
   async close(): Promise<void> {

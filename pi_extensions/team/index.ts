@@ -9,6 +9,7 @@ export default function team(pi: ExtensionAPI) {
   let connection: TeamConnection | undefined;
   let currentContext: ExtensionContext | undefined;
   let previousRole: "leader" | "worker" | undefined;
+  let taskOutcome: { stopReason: string; errorMessage?: string } | undefined;
 
   function updateRole(): void {
     const ctx = currentContext;
@@ -36,6 +37,7 @@ export default function team(pi: ExtensionAPI) {
         idle: ctx.isIdle() && !ctx.hasPendingMessages(),
       }),
       onTask: (text) => {
+        taskOutcome = undefined;
         const peer = endpoint.peer;
         pi.sendMessage({
           customType: "team-task",
@@ -82,11 +84,42 @@ export default function team(pi: ExtensionAPI) {
         "Execute tasks received from the leader using your own session and working directory.",
         "Finish each delegated task by calling team_report with a concise plain-text report of results or blockers.",
         "For a delegated task, the leader waits for team_report. A normal assistant reply does not deliver a report.",
-        "Make team_report your final action for the task. Keep execution logs in your own session.",
+        "Call team_report as the only tool call in its assistant message, after other tools have finished. Keep execution logs in your own session.",
       ].join("\n");
       return;
     }
     delete sections.team;
+  });
+
+  pi.on("message_end", (event) => {
+    if (connection?.hasTask && event.message.role === "assistant") taskOutcome = event.message;
+  });
+
+  pi.on("agent_settled", (event) => {
+    if (!connection?.hasTask) return;
+    // A failed attempt can still recover through Pi's automatic retries before this event.
+    if (event.aborted || taskOutcome?.stopReason === "aborted") {
+      connection.finishTask(new Error("Worker execution was cancelled."));
+      return;
+    }
+    if (taskOutcome?.stopReason === "error") {
+      connection.finishTask(new Error(`Worker execution failed: ${taskOutcome.errorMessage || "Unknown model error."}`));
+      return;
+    }
+    connection.finishTask();
+  });
+
+  pi.on("tool_call", (event, ctx) => {
+    if (event.toolName !== "team_report") return;
+    const entry = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+    const message = entry?.type === "message" ? entry.message : undefined;
+    const calls = message?.role === "assistant" ? message.content.filter((block) => block.type === "toolCall") : [];
+    const standaloneReport = calls.length === 1 && calls[0].id === event.toolCallId;
+    if (standaloneReport) return;
+    return {
+      block: true,
+      reason: "Call team_report alone in a new assistant message after the other tools have finished. This report was not submitted.",
+    };
   });
 
   pi.registerCommand("team", {
@@ -145,7 +178,7 @@ export default function team(pi: ExtensionAPI) {
   pi.registerTool({
     name: "team_report",
     label: "Team Report",
-    description: "Send a plain-text result or blocker report to the waiting leader. Call once as the final action for a delegated task. Limited to 50 KiB and 2000 lines.",
+    description: "Prepare a plain-text result or blocker report for the waiting leader. Call once as the only tool call in its assistant message, after other tools have finished. Delivered when the worker settles. Limited to 50 KiB and 2000 lines.",
     promptSnippet: "Report results or blockers to the waiting leader",
     defaultActive: false,
     exposure: "model-only",
@@ -158,7 +191,7 @@ export default function team(pi: ExtensionAPI) {
       if (!connection) throw new Error("Team is unavailable.");
       connection.report(params.report);
       return {
-        content: [{ type: "text", text: "Report submitted to the team connection." }],
+        content: [{ type: "text", text: "Report prepared. It will be delivered when worker execution settles." }],
         details: {},
         terminate: true,
       };

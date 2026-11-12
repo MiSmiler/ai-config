@@ -108,6 +108,10 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
   assert.equal(leader.messages.length, 0);
   const reported = await report.execute("report-test", { report: "Authentication starts in auth.ts." }, undefined, undefined, worker.ctx);
   assert.equal(reported.terminate, true);
+  await delay(20);
+  assert.equal(finished, false);
+  worker.state.idle = true;
+  await worker.emit("agent_settled", { aborted: false });
   const result = await waiting;
   assert.deepEqual(result.content, [{ type: "text", text: "Authentication starts in auth.ts." }]);
   assert.equal(leader.messages.length, 0);

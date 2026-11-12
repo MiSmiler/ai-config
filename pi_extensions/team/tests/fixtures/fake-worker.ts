@@ -7,7 +7,10 @@ const connection = new TeamConnection(process.argv[2], {
 });
 
 process.on("message", (message: unknown) => {
-  if (message === "report") connection.report("Report from another process.");
+  if (message === "report") {
+    connection.report("Report from another process.");
+    connection.finishTask();
+  }
   if (message === "stop") {
     void connection.close().then(() => process.disconnect?.());
   }
