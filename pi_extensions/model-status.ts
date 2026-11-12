@@ -1,5 +1,5 @@
 /**
- * Shows GPT and DeepSeek badges in the status bar, with an HTTP proxy warning
+ * Shows model badges and current context tokens, with an HTTP proxy warning
  * for GPT. Badge colors stay independent of the active theme. TUI mode only.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -32,13 +32,21 @@ function updateStatus(ctx: ExtensionContext, modelId: string | undefined): void 
     if (!hasProxy) status += " ❌";
   }
 
-  ctx.ui.setStatus("model-status", status);
+  const tokens = ctx.getContextUsage()?.tokens;
+  const tokenStatus = tokens == null ? "?" : `${(tokens / 1000).toFixed(1)}k`;
+  ctx.ui.setStatus("model-status", status ? `${status} ${tokenStatus}` : tokenStatus);
 }
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => updateStatus(ctx, ctx.model?.id));
   pi.on("model_select", (event, ctx) => updateStatus(ctx, event.model.id));
   pi.on("before_agent_start", (_event, ctx) => updateStatus(ctx, ctx.model?.id));
+  pi.on("turn_start", (_event, ctx) => updateStatus(ctx, ctx.model?.id));
+  // message_end runs before persistence, so read context usage at turn boundaries instead.
+  pi.on("turn_end", (_event, ctx) => updateStatus(ctx, ctx.model?.id));
+  pi.on("agent_settled", (_event, ctx) => updateStatus(ctx, ctx.model?.id));
+  pi.on("session_compact", (_event, ctx) => updateStatus(ctx, ctx.model?.id));
+  pi.on("session_tree", (_event, ctx) => updateStatus(ctx, ctx.model?.id));
   pi.on("session_shutdown", (_event, ctx) => {
     if (ctx.mode === "tui") ctx.ui.setStatus("model-status", undefined);
   });
