@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { MAX_TEXT_BYTES, TeamConnection } from "./connection.ts";
+import { MAX_TEXT_BYTES, TaskCancelledError, TeamConnection } from "./connection.ts";
 
 const TEAM_TOOLS = new Set(["team_dispatch", "team_report"]);
 
@@ -51,6 +51,7 @@ export default function team(pi: ExtensionAPI) {
           display: true,
         }, { triggerTurn: true });
       },
+      onCancel: () => ctx.abort(),
       onChange: updateRole,
     });
     connection = endpoint;
@@ -81,7 +82,7 @@ export default function team(pi: ExtensionAPI) {
     if (!connection?.hasTask) return;
     // A failed attempt can still recover through Pi's automatic retries before this event.
     if (event.aborted || taskOutcome?.stopReason === "aborted") {
-      connection.finishTask(new Error("Worker execution was cancelled."));
+      connection.finishTask(new TaskCancelledError());
       return;
     }
     if (taskOutcome?.stopReason === "error") {

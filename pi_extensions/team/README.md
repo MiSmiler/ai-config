@@ -16,7 +16,7 @@
 
 同机一次只支持一组 team。`/team:disconnect` 停止等待或解除连接；断开、换 session 或 reload 后，双方都要重新执行角色 command。
 
-断开不会停止对方的本地执行。在 leader 等待任务结果时按 Escape，也会解除连接。
+委派任务尚未完成时，在任一方按 Escape 会同时取消双方的当前执行，但保留配对。普通执行失败仍交由 leader 处理。`/team:disconnect` 只解除连接，不停止对方的本地执行。
 
 长期加载方式见[上级 README](../README.md)。
 

@@ -16,7 +16,15 @@ export interface Peer {
 interface ConnectionHooks {
   getInfo(): { cwd: string; idle: boolean };
   onTask(text: string): void;
+  onCancel(): void;
   onChange(): void;
+}
+
+export class TaskCancelledError extends Error {
+  constructor() {
+    super("Team task was cancelled.");
+    this.name = "TaskCancelledError";
+  }
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -129,6 +137,7 @@ class Channel {
       this.pending.delete(message.id);
       clearTimeout(pending.timer);
       if (message.ok === true) pending.resolve(message.data);
+      else if (message.code === "TASK_CANCELLED") pending.reject(new TaskCancelledError());
       else pending.reject(new Error(typeof message.error === "string" ? message.error : "Team request failed."));
       return;
     }
@@ -143,7 +152,7 @@ class Channel {
       this.send({ type: "response", id, ok: true, data: result });
     } catch (error) {
       const text = error instanceof Error ? error.message : "Team request failed.";
-      this.send({ type: "response", id, ok: false, error: text });
+      this.send({ type: "response", id, ok: false, error: text, code: error instanceof TaskCancelledError ? "TASK_CANCELLED" : undefined });
     }
   }
 }
@@ -164,7 +173,13 @@ export class TeamConnection {
   private link?: Link;
   private connecting = false;
   private dispatching = false;
-  private task?: { resolve(text: string): void; reject(error: Error): void; report?: string };
+  private task?: {
+    id: string;
+    resolve(text: string): void;
+    reject(error: Error): void;
+    report?: string;
+    cancelled?: boolean;
+  };
 
   private hooks: ConnectionHooks;
   private configuredPort: number;
@@ -252,12 +267,27 @@ export class TeamConnection {
     if (this.dispatching) throw new Error("A team task is already in progress.");
     requireText(text);
     signal?.throwIfAborted();
-    const cancel = () => link.channel.close(new Error("Team dispatch cancelled. The worker may still be running."));
+    const id = randomUUID();
+    let cancelled = false;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      // Keep waiting for worker settlement so cancellation cannot race the next dispatch.
+      void link.channel.request("cancel", id).catch(() => {});
+    };
     signal?.addEventListener("abort", cancel, { once: true });
     this.dispatching = true;
     try {
-      const report = await link.channel.request("task", text, 0);
+      const report = await link.channel.request("task", { id, text }, 0);
+      if (cancelled) throw new TaskCancelledError();
       return requireText(report);
+    } catch (error) {
+      if (error instanceof TaskCancelledError && !cancelled) {
+        // Mark it first: aborting the local run must not echo cancellation back to the worker.
+        cancelled = true;
+        this.hooks.onCancel();
+      }
+      throw error;
     } finally {
       signal?.removeEventListener("abort", cancel);
       this.dispatching = false;
@@ -266,6 +296,7 @@ export class TeamConnection {
 
   report(text: string): void {
     if (this.link?.role !== "worker" || !this.task) throw new Error("There is no leader task awaiting a report.");
+    if (this.task.cancelled) throw new TaskCancelledError();
     if (this.task.report !== undefined) throw new Error("A report is already prepared for this task.");
     this.task.report = requireText(text);
   }
@@ -274,6 +305,7 @@ export class TeamConnection {
   finishTask(error?: Error): void {
     const task = this.task;
     if (!task) return;
+    if (task.cancelled) error = new TaskCancelledError();
     if (error) {
       this.task = undefined;
       task.reject(error);
@@ -343,13 +375,23 @@ export class TeamConnection {
       this.hooks.onChange();
       return this.info();
     }
-    if (method !== "task") throw new Error("Unknown team request.");
+    if (method !== "task" && method !== "cancel") throw new Error("Unknown team request.");
     const validLeader = this.link?.role === "worker" && this.link.channel === channel;
-    if (!validLeader) throw new Error("Only the connected leader can dispatch tasks.");
+    if (!validLeader) throw new Error("Only the connected leader can dispatch or cancel tasks.");
+    if (method === "cancel") {
+      if (typeof data !== "string") throw new Error("Invalid team cancellation.");
+      const task = this.task;
+      if (!task || task.id !== data || task.cancelled) return;
+      task.cancelled = true;
+      if (this.hooks.getInfo().idle) this.finishTask();
+      else this.hooks.onCancel();
+      return;
+    }
     if (this.task || !this.hooks.getInfo().idle) throw new Error("The worker is busy.");
-    const text = requireText(data);
+    if (!isObject(data) || typeof data.id !== "string") throw new Error("Invalid team task.");
+    const text = requireText(data.text);
     return new Promise<string>((resolve, reject) => {
-      this.task = { resolve, reject };
+      this.task = { id: data.id as string, resolve, reject };
       try {
         this.hooks.onTask(text);
       } catch (error) {

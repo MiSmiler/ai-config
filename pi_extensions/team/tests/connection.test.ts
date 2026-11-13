@@ -5,7 +5,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
-import { MAX_TEXT_BYTES, TeamConnection } from "../connection.ts";
+import { MAX_TEXT_BYTES, TaskCancelledError, TeamConnection } from "../connection.ts";
 
 async function fixture(t: TestContext) {
   const connections: TeamConnection[] = [];
@@ -13,12 +13,16 @@ async function fixture(t: TestContext) {
     await Promise.all(connections.map((connection) => connection.close()));
   });
   function create(name: string, port = 0) {
-    const state = { idle: true, tasks: [] as string[], onTask: (_text: string) => {} };
+    const state = { idle: true, tasks: [] as string[], cancellations: 0, onTask: (_text: string) => {}, onCancel: () => {} };
     const connection = new TeamConnection({
       getInfo: () => ({ cwd: `/projects/${name}`, idle: state.idle }),
       onTask: (text) => {
         state.tasks.push(text);
         state.onTask(text);
+      },
+      onCancel: () => {
+        state.cancellations++;
+        state.onCancel();
       },
       onChange: () => {},
     }, port);
@@ -233,19 +237,141 @@ test("unpaired clients cannot prevent disconnect from releasing the port", { tim
   assert.equal(worker.connection.role, "worker");
 });
 
-test("Escape-style cancellation disconnects without stopping local worker execution", { timeout: 5000 }, async (t) => {
+test("leader cancellation stops the worker task, waits for settlement, and preserves pairing", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
   await worker.connection.connectWorker();
   const controller = new AbortController();
-  const rejected = assert.rejects(leader.connection.dispatch("Explore.", controller.signal), /cancelled/);
+  let finished = false;
+  const waiting = leader.connection.dispatch("Explore.", controller.signal).finally(() => { finished = true; });
+  const rejected = assert.rejects(waiting, TaskCancelledError);
   await eventually(() => worker.state.tasks.length === 1);
   worker.state.idle = false;
   controller.abort();
+  await eventually(() => worker.state.cancellations === 1);
+  assert.equal(finished, false);
+  assert.equal(worker.connection.hasTask, true);
+  assert.throws(() => worker.connection.report("Late result."), TaskCancelledError);
+  await assert.rejects(leader.connection.dispatch("Too soon."), /already in progress/);
+  worker.state.idle = true;
+  worker.connection.finishTask();
   await rejected;
-  await eventually(() => worker.connection.role === undefined);
-  assert.equal(leader.connection.waiting, false);
-  assert.equal(worker.state.idle, false);
-  assert.throws(() => worker.connection.report("Late result."), /no leader task/);
+  assert.equal(leader.state.cancellations, 0);
+  assert.equal(leader.connection.role, "leader");
+  assert.equal(worker.connection.role, "worker");
+  const next = leader.connection.dispatch("Try again.");
+  await eventually(() => worker.state.tasks.length === 2);
+  worker.connection.report("Recovered.");
+  worker.connection.finishTask();
+  assert.equal(await next, "Recovered.");
+});
+
+test("worker cancellation aborts the waiting leader without echoing cancellation back", { timeout: 5000 }, async (t) => {
+  const { leader, worker } = await fixture(t);
+  await worker.connection.connectWorker();
+  const controller = new AbortController();
+  leader.state.onCancel = () => controller.abort();
+  const rejected = assert.rejects(leader.connection.dispatch("Explore.", controller.signal), TaskCancelledError);
+  await eventually(() => worker.state.tasks.length === 1);
+  worker.connection.finishTask(new TaskCancelledError());
+  await rejected;
+  await delay(20);
+  assert.equal(controller.signal.aborted, true);
+  assert.equal(leader.state.cancellations, 1);
+  assert.equal(worker.state.cancellations, 0);
+  assert.equal(worker.connection.role, "worker");
+  assert.equal(leader.connection.role, "leader");
+});
+
+test("leader cancellation clears an idle task without a report or an extra abort", { timeout: 5000 }, async (t) => {
+  const { leader, worker } = await fixture(t);
+  await worker.connection.connectWorker();
+  const controller = new AbortController();
+  const rejected = assert.rejects(leader.connection.dispatch("Explore.", controller.signal), TaskCancelledError);
+  await eventually(() => worker.connection.hasTask);
+  worker.connection.finishTask();
+  assert.equal(worker.connection.hasTask, true);
+  controller.abort();
+  await rejected;
+  assert.equal(worker.connection.hasTask, false);
+  assert.equal(worker.state.cancellations, 0);
+  assert.equal(worker.connection.role, "worker");
+});
+
+test("aborting an already completed dispatch does not cancel the next task", { timeout: 5000 }, async (t) => {
+  const { leader, worker } = await fixture(t);
+  await worker.connection.connectWorker();
+  const controller = new AbortController();
+  const first = leader.connection.dispatch("First task.", controller.signal);
+  await eventually(() => worker.connection.hasTask);
+  worker.connection.report("Done.");
+  worker.connection.finishTask();
+  assert.equal(await first, "Done.");
+  const next = leader.connection.dispatch("Second task.");
+  await eventually(() => worker.state.tasks.length === 2);
+  worker.state.idle = false;
+  controller.abort();
+  await delay(20);
+  assert.equal(worker.state.cancellations, 0);
+  worker.state.idle = true;
+  worker.connection.report("Second report.");
+  worker.connection.finishTask();
+  assert.equal(await next, "Second report.");
+});
+
+test("late and duplicate cancellation requests cannot abort another task", { timeout: 5000 }, async (t) => {
+  const { create } = await fixture(t);
+  const server = await silentServer(t);
+  const worker = create("worker", server.port);
+  const pairing = worker.connection.connectWorker();
+  await eventually(() => server.sockets.length === 1);
+  const socket = server.sockets[0];
+  const lines = createInterface({ input: socket });
+  t.after(() => lines.close());
+  const replies = lines[Symbol.asyncIterator]();
+  const handshake = JSON.parse((await replies.next()).value!);
+  socket.write(`${JSON.stringify({ protocol: "pi-team-v1", type: "response", id: handshake.id, ok: true, data: { id: "raw-leader", cwd: "/project" } })}\n`);
+  await pairing;
+  const request = (id: string, method: string, data: unknown) => socket.write(`${JSON.stringify({ protocol: "pi-team-v1", type: "request", id, method, data })}\n`);
+
+  request("first", "task", { id: "old-task", text: "First task." });
+  await eventually(() => worker.state.tasks.length === 1);
+  worker.connection.report("Done.");
+  worker.connection.finishTask();
+  assert.equal(JSON.parse((await replies.next()).value!).data, "Done.");
+
+  request("second", "task", { id: "current-task", text: "Second task." });
+  await eventually(() => worker.state.tasks.length === 2);
+  worker.state.idle = false;
+  request("late", "cancel", "old-task");
+  assert.equal(JSON.parse((await replies.next()).value!).ok, true);
+  assert.equal(worker.state.cancellations, 0);
+  assert.equal(worker.connection.hasTask, true);
+
+  request("cancel", "cancel", "current-task");
+  assert.equal(JSON.parse((await replies.next()).value!).ok, true);
+  request("duplicate", "cancel", "current-task");
+  assert.equal(JSON.parse((await replies.next()).value!).ok, true);
+  assert.equal(worker.state.cancellations, 1);
+  worker.connection.finishTask();
+  const cancelled = JSON.parse((await replies.next()).value!);
+  assert.equal(cancelled.id, "second");
+  assert.equal(cancelled.code, "TASK_CANCELLED");
+
+  request("finished", "cancel", "current-task");
+  assert.equal(JSON.parse((await replies.next()).value!).ok, true);
+  assert.equal(worker.state.cancellations, 1);
+  assert.equal(worker.connection.hasTask, false);
+});
+
+test("ordinary errors mentioning cancellation do not abort the leader", { timeout: 5000 }, async (t) => {
+  const { leader, worker } = await fixture(t);
+  await worker.connection.connectWorker();
+  const rejected = assert.rejects(leader.connection.dispatch("Explore."), /Operation was cancelled/);
+  await eventually(() => worker.connection.hasTask);
+  worker.connection.finishTask(new Error("Operation was cancelled by the provider."));
+  await rejected;
+  assert.equal(leader.state.cancellations, 0);
+  assert.equal(leader.connection.role, "leader");
 });
 
 test("empty and oversized messages are rejected while allowing a shorter report", { timeout: 5000 }, async (t) => {
