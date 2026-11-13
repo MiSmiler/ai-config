@@ -48,8 +48,8 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
       isIdle: () => state.idle,
       hasPendingMessages: () => state.pending,
       sessionManager: {
-        getSessionName: () => name,
-        getSessionId: () => name,
+        getSessionName: () => assert.fail("Team must not read session names for display."),
+        getSessionId: () => assert.fail("Team must not read session IDs for display."),
       },
       ui: {
         notify: (text: string) => notifications.push(text),
@@ -103,13 +103,15 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
   await worker.command("team:worker");
   assert.deepEqual(leader.state.active, ["read", "bash", "team_dispatch"]);
   assert.deepEqual(worker.state.active, ["read", "bash", "team_report"]);
-  assert.match(leader.state.status!, /leader -> worker/);
-  assert.match(worker.state.status!, /worker -> leader/);
+  assert.equal(leader.state.status, "team: leader");
+  assert.equal(worker.state.status, "team: worker");
+  assert.equal(leader.notifications.at(-1), "Team connected as leader.");
+  assert.equal(worker.notifications.at(-1), "Team connected as worker.");
 
   await worker.command("team:leader");
-  assert.match(worker.notifications.at(-1)!, /Already connected as worker/);
+  assert.equal(worker.notifications.at(-1), "Already connected as worker. Use /team:disconnect before switching roles.");
   await leader.command("team:worker");
-  assert.match(leader.notifications.at(-1)!, /Already connected as leader/);
+  assert.equal(leader.notifications.at(-1), "Already connected as leader. Use /team:disconnect before switching roles.");
   await leader.emit("before_agent_start", leaderPrompt);
   await worker.emit("before_agent_start", workerPrompt);
   assert.match(leaderPrompt.systemPromptOptions.sections.team, /team_dispatch/);
@@ -126,7 +128,7 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
   assert.equal(finished, false);
   assert.equal(worker.messages.length, 1);
   assert.equal(worker.messages[0].message.customType, "team-task");
-  assert.match(String(worker.messages[0].message.content), /Find the authentication entry point/);
+  assert.equal(worker.messages[0].message.content, "Task from leader (cwd: /projects/leader):\n\nFind the authentication entry point.");
   assert.deepEqual(worker.messages[0].options, { triggerTurn: true });
   assert.equal(leader.messages.length, 0);
   const reported = await report.execute("report-test", { report: "Authentication starts in auth.ts." }, undefined, undefined, worker.ctx);

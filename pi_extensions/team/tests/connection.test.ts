@@ -15,7 +15,7 @@ async function fixture(t: TestContext) {
   function create(name: string, port = 0) {
     const state = { idle: true, tasks: [] as string[], onTask: (_text: string) => {} };
     const connection = new TeamConnection({
-      getInfo: () => ({ name, cwd: `/projects/${name}`, idle: state.idle }),
+      getInfo: () => ({ cwd: `/projects/${name}`, idle: state.idle }),
       onTask: (text) => {
         state.tasks.push(text);
         state.onTask(text);
@@ -64,7 +64,8 @@ test("leader waits without a deadline and roles appear only after an explicit wo
   assert.equal(leader.connection.waiting, false);
   assert.equal(leader.connection.role, "leader");
   assert.equal(worker.connection.role, "worker");
-  assert.equal(worker.connection.peer?.name, "leader");
+  assert.equal(worker.connection.peer?.cwd, "/projects/leader");
+  assert.deepEqual(Object.keys(worker.connection.peer!).sort(), ["cwd", "id"]);
   assert.equal(leader.connection.peer?.cwd, "/projects/worker");
 });
 
@@ -102,7 +103,7 @@ test("simultaneous workers cannot both claim the same leader", { timeout: 5000 }
   assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
   assert.equal([worker, other].filter((instance) => instance.connection.role === "worker").length, 1);
   const chosen = worker.connection.role ? "worker" : "other";
-  assert.equal(leader.connection.peer?.name, chosen);
+  assert.equal(leader.connection.peer?.cwd, `/projects/${chosen}`);
 });
 
 test("dispatch blocks until the worker reports and settles, then permits another task", { timeout: 5000 }, async (t) => {
@@ -142,7 +143,7 @@ test("waiting and connected instances cannot switch roles or form additional tea
   const third = create("third", leader.connection.port);
   await assert.rejects(third.connection.connectWorker(), /already connected/);
   assert.equal(third.connection.role, undefined);
-  assert.equal(leader.connection.peer?.name, "worker");
+  assert.equal(leader.connection.peer?.cwd, "/projects/worker");
   assert.equal(worker.connection.role, "worker");
 });
 
@@ -327,7 +328,7 @@ test("a worker that becomes busy during its handshake does not gain a role", { t
   worker.state.idle = false;
   server.sockets[0].write(`${JSON.stringify({
     protocol: "pi-team-v1", type: "response", id: request.id, ok: true,
-    data: { id: "fake-leader", name: "leader", cwd: "/project" },
+    data: { id: "fake-leader", cwd: "/project" },
   })}\n`);
   await rejected;
   assert.equal(worker.connection.role, undefined);
@@ -354,7 +355,7 @@ test("pairing and blocking reports work across separate Node processes", { timeo
   const child = fork(new URL("./fixtures/fake-worker.ts", import.meta.url), [String(leader.connection.port)], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
   t.after(() => { child.kill(); });
   assert.equal(((await once(child, "message"))[0] as { type: string }).type, "ready");
-  assert.equal(leader.connection.peer?.name, "process-worker");
+  assert.equal(leader.connection.peer?.cwd, "/projects/process-worker");
   const received = once(child, "message");
   const report = leader.connection.dispatch("Explore across processes.");
   assert.deepEqual((await received)[0], { type: "task", text: "Explore across processes." });
@@ -410,13 +411,13 @@ test("TCP framing handles fragmented UTF-8 and multiple requests in one chunk", 
   const lines = createInterface({ input: socket });
   t.after(() => lines.close());
   const replies = lines[Symbol.asyncIterator]();
-  const connect = Buffer.from(`${JSON.stringify({ protocol: "pi-team-v1", type: "request", id: "connect", method: "connect", data: { id: "raw-worker", name: "caf\u00e9", cwd: "/project" } })}\n`);
+  const connect = Buffer.from(`${JSON.stringify({ protocol: "pi-team-v1", type: "request", id: "connect", method: "connect", data: { id: "raw-worker", cwd: "/projects/caf\u00e9" } })}\n`);
   const split = connect.indexOf(Buffer.from("\u00e9")) + 1;
   socket.write(connect.subarray(0, split));
   await delay(10);
   socket.write(connect.subarray(split));
   assert.equal(JSON.parse((await replies.next()).value!).ok, true);
-  assert.equal(leader.connection.peer?.name, "caf\u00e9");
+  assert.equal(leader.connection.peer?.cwd, "/projects/caf\u00e9");
   const request = (id: string) => `${JSON.stringify({ protocol: "pi-team-v1", type: "request", id, method: "unknown" })}\n`;
   socket.write(request("one") + request("two"));
   assert.equal(JSON.parse((await replies.next()).value!).id, "one");

@@ -14,17 +14,16 @@ export default function team(pi: ExtensionAPI) {
     const ctx = currentContext;
     if (!ctx) return;
     const role = connection?.role;
-    const peer = connection?.peer;
     const active = pi.getActiveTools().filter((name) => !TEAM_TOOLS.has(name));
     if (role === "leader") active.push("team_dispatch");
     if (role === "worker") active.push("team_report");
     pi.setActiveTools(active);
     if (ctx.hasUI) {
       let status: string | undefined;
-      if (role && peer) status = `team: ${role} -> ${peer.name}`;
+      if (role) status = `team: ${role}`;
       else if (connection?.waiting) status = "team: waiting for worker";
       ctx.ui.setStatus("team", status);
-      if (role && peer) ctx.ui.notify(`Team connected as ${role} to ${peer.name}.`, "info");
+      if (role) ctx.ui.notify(`Team connected as ${role}.`, "info");
       else if (previousRole) ctx.ui.notify("Team disconnected. Local worker execution was not stopped.", "warning");
     }
     previousRole = role;
@@ -34,7 +33,6 @@ export default function team(pi: ExtensionAPI) {
     currentContext = ctx;
     const endpoint = new TeamConnection({
       getInfo: () => ({
-        name: ctx.sessionManager.getSessionName() || ctx.sessionManager.getSessionId().slice(0, 8),
         cwd: ctx.cwd,
         idle: ctx.isIdle() && !ctx.hasPendingMessages(),
       }),
@@ -43,7 +41,7 @@ export default function team(pi: ExtensionAPI) {
         const peer = endpoint.peer;
         pi.sendMessage({
           customType: "team-task",
-          content: `Task from leader ${peer?.name ?? "unknown"} (cwd: ${peer?.cwd ?? "unknown"}):\n\n${text}`,
+          content: `Task from leader (cwd: ${peer?.cwd ?? "unknown"}):\n\n${text}`,
           display: true,
         }, { triggerTurn: true });
       },
@@ -128,7 +126,7 @@ export default function team(pi: ExtensionAPI) {
           return;
         }
         if (endpoint.role) {
-          ctx.ui.notify(`Already connected as ${endpoint.role} to ${endpoint.peer?.name}. Use /team:disconnect before switching roles.`, "info");
+          ctx.ui.notify(`Already connected as ${endpoint.role}. Use /team:disconnect before switching roles.`, "info");
           return;
         }
         if (endpoint.waiting) {

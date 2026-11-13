@@ -1,7 +1,7 @@
 import { TeamConnection } from "../../connection.ts";
 
 const connection = new TeamConnection({
-  getInfo: () => ({ name: "process-worker", cwd: "/projects/process-worker", idle: true }),
+  getInfo: () => ({ cwd: "/projects/process-worker", idle: true }),
   onTask: (text) => { process.send?.({ type: "task", text }); },
   onChange: () => {},
 }, Number(process.argv[2]));

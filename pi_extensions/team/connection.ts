@@ -10,12 +10,11 @@ const CONTROL_TIMEOUT_MS = 3000;
 
 export interface Peer {
   id: string;
-  name: string;
   cwd: string;
 }
 
 interface ConnectionHooks {
-  getInfo(): { name: string; cwd: string; idle: boolean };
+  getInfo(): { cwd: string; idle: boolean };
   onTask(text: string): void;
   onChange(): void;
 }
@@ -26,7 +25,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function isPeer(value: unknown): value is Peer {
   if (!isObject(value)) return false;
-  return typeof value.id === "string" && typeof value.name === "string" && typeof value.cwd === "string";
+  return typeof value.id === "string" && typeof value.cwd === "string";
 }
 
 function requireText(value: unknown): string {
@@ -311,7 +310,7 @@ export class TeamConnection {
 
   private info(): Peer {
     const info = this.hooks.getInfo();
-    return { id: this.id, name: info.name, cwd: info.cwd };
+    return { id: this.id, cwd: info.cwd };
   }
 
   private requireUnconnectedIdle(): void {

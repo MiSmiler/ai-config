@@ -107,7 +107,7 @@ test("team follows real AgentSession lifecycle and tool-batch semantics", {
     }
     session.subscribe((event) => events.push(event));
     const leader = new TeamConnection({
-      getInfo: () => ({ name: "leader", cwd: directory, idle: true }),
+      getInfo: () => ({ cwd: directory, idle: true }),
       onTask: () => assert.fail("The leader cannot receive worker tasks."),
       onChange: () => {},
     });
