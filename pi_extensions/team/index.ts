@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { MAX_TEXT_BYTES, TeamConnection } from "./connection.ts";
@@ -5,6 +6,11 @@ import { MAX_TEXT_BYTES, TeamConnection } from "./connection.ts";
 const TEAM_TOOLS = new Set(["team_dispatch", "team_report"]);
 
 export default function team(pi: ExtensionAPI) {
+  // A root prompts/ directory makes Pi discover a resource package instead of this index.ts.
+  const prompts = {
+    leader: readFileSync(new URL("./role-prompts/leader.md", import.meta.url), "utf8").trim(),
+    worker: readFileSync(new URL("./role-prompts/worker.md", import.meta.url), "utf8").trim(),
+  };
   let connection: TeamConnection | undefined;
   let currentContext: ExtensionContext | undefined;
   let previousRole: "leader" | "worker" | undefined;
@@ -63,26 +69,8 @@ export default function team(pi: ExtensionAPI) {
   pi.on("before_agent_start", (event) => {
     const role = connection?.role;
     const sections = event.systemPromptOptions.sections;
-    if (role === "leader") {
-      sections.team = [
-        "You are the leader of a connected worker in another Pi session.",
-        "Use team_dispatch to delegate work. It waits for the worker's report before returning.",
-        "Write the task as plain text, including any requirements the worker needs. The worker uses its own working directory.",
-        "Use the report to continue your work. A report may describe a blocker rather than success.",
-      ].join("\n");
-      return;
-    }
-    if (role === "worker") {
-      sections.team = [
-        "You are the worker of a connected leader in another Pi session.",
-        "Execute tasks received from the leader using your own session and working directory.",
-        "Finish each delegated task by calling team_report with a concise plain-text report of results or blockers.",
-        "For a delegated task, the leader waits for team_report. A normal assistant reply does not deliver a report.",
-        "Call team_report as the only tool call in its assistant message, after other tools have finished. Keep execution logs in your own session.",
-      ].join("\n");
-      return;
-    }
-    delete sections.team;
+    if (role) sections.team = prompts[role];
+    else delete sections.team;
   });
 
   pi.on("message_end", (event) => {

@@ -81,6 +81,8 @@ test("team follows real AgentSession lifecycle and tool-batch semantics", {
     });
     await resourceLoader.reload();
     assert.deepEqual(resourceLoader.getExtensions().errors, []);
+    assert(resourceLoader.getExtensions().extensions.some((extension) => extension.commands.has("team:worker")),
+      "Expected the team directory to load as an extension.");
     const { session } = await sdk.createAgentSession({
       cwd: directory, agentDir: directory, model, thinkingLevel: "off", modelRuntime, settingsManager,
       sessionManager: sdk.SessionManager.inMemory(directory), resourceLoader,

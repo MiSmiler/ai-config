@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -14,20 +14,29 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
   skip: !host && "Set PI_TEAM_TEST_HOST to the installed Pi package directory.",
   timeout: 15000,
 }, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "pi-team-extension-test-"));
+  const root = await mkdtemp(join(tmpdir(), "pi-team-extension-test-"));
+  const directory = join(root, "agent");
+  const extensionCopy = join(root, "extension");
+  await mkdir(directory);
+  await mkdir(join(extensionCopy, "role-prompts"), { recursive: true });
+  await Promise.all(["index.ts", "connection.ts", "role-prompts/leader.md", "role-prompts/worker.md"].map((file) =>
+    copyFile(join(extensionDirectory, file), join(extensionCopy, file)),
+  ));
+  const leaderPromptText = (await readFile(join(extensionCopy, "role-prompts/leader.md"), "utf8")).trim();
+  const workerPromptText = (await readFile(join(extensionCopy, "role-prompts/worker.md"), "utf8")).trim();
   const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = directory;
   t.after(async () => {
     if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-    await rm(directory, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   });
   const loader = await import(pathToFileURL(join(host!, "dist/core/extensions/loader.js")).href) as {
     discoverAndLoadExtensions(paths: string[], cwd: string, agentDir: string): Promise<LoadExtensionsResult>;
   };
 
   async function instance(name: string) {
-    const loaded = await loader.discoverAndLoadExtensions([extensionDirectory], directory, directory);
+    const loaded = await loader.discoverAndLoadExtensions([extensionCopy], directory, directory);
     assert.deepEqual(loaded.errors, []);
     assert.equal(loaded.extensions.length, 1);
     const extension = loaded.extensions[0];
@@ -69,7 +78,7 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
   }
 
   const leader = await instance("leader");
-  const worker = await instance("worker");
+  let worker = await instance("worker");
   assert.deepEqual(await readdir(directory), []);
   await leader.emit("session_start", { reason: "startup" });
   await worker.emit("session_start", { reason: "startup" });
@@ -114,8 +123,8 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
   assert.equal(leader.notifications.at(-1), "Already connected as leader. Use /team:disconnect before switching roles.");
   await leader.emit("before_agent_start", leaderPrompt);
   await worker.emit("before_agent_start", workerPrompt);
-  assert.match(leaderPrompt.systemPromptOptions.sections.team, /team_dispatch/);
-  assert.match(workerPrompt.systemPromptOptions.sections.team, /team_report/);
+  assert.equal(leaderPrompt.systemPromptOptions.sections.team, leaderPromptText);
+  assert.equal(workerPrompt.systemPromptOptions.sections.team, workerPromptText);
 
   let finished = false;
   const dispatch = leader.extension.tools.get("team_dispatch")!.definition;
@@ -167,16 +176,23 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
 
   await leader.command("team:leader");
   await worker.command("team:worker");
+  const updatedWorkerPrompt = `${workerPromptText}\n\nUpdated worker prompt.`;
+  await writeFile(join(extensionCopy, "role-prompts/worker.md"), updatedWorkerPrompt, "utf8");
+  await worker.emit("before_agent_start", workerPrompt);
+  assert.equal(workerPrompt.systemPromptOptions.sections.team, workerPromptText);
   await worker.emit("session_shutdown", { reason: "reload" });
   for (let attempt = 0; leader.state.active.includes("team_dispatch") && attempt < 200; attempt++) await delay(5);
   assert.deepEqual(leader.state.active, ["read", "bash"]);
   assert.equal(leader.state.status, undefined);
+  worker = await instance("worker");
   await worker.emit("session_start", { reason: "reload" });
   await worker.command("team:worker");
   assert.match(worker.notifications.at(-1)!, /ECONNREFUSED/);
   await leader.command("team:leader");
   await worker.command("team:worker");
   assert.deepEqual(worker.state.active, ["read", "bash", "team_report"]);
+  await worker.emit("before_agent_start", workerPrompt);
+  assert.equal(workerPrompt.systemPromptOptions.sections.team, updatedWorkerPrompt);
   await leader.emit("session_shutdown", { reason: "quit" });
   await worker.emit("session_shutdown", { reason: "quit" });
   assert.deepEqual(await readdir(directory), []);

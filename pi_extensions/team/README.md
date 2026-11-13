@@ -22,8 +22,9 @@
 
 ## 开发
 
-- `index.ts`：Pi commands、tools 和角色提示。
+- `index.ts`：Pi commands、tools 和角色切换。
 - `connection.ts`：连接管理与通信。
+- `role-prompts/`：leader 和 worker 的角色 prompt，修改后通过 `/reload` 生效。
 - `tests/`：通信、extension 和 runtime 测试。
 
 在仓库根目录运行测试（Node.js 24，不调用外部模型 API）：
