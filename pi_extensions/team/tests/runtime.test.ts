@@ -106,7 +106,7 @@ test("team follows real AgentSession lifecycle and tool-batch semantics", {
       };
     }
     session.subscribe((event) => events.push(event));
-    const leader = new TeamConnection(join(directory, "team"), {
+    const leader = new TeamConnection({
       getInfo: () => ({ name: "leader", cwd: directory, idle: true }),
       onTask: () => assert.fail("The leader cannot receive worker tasks."),
       onChange: () => {},
@@ -119,10 +119,10 @@ test("team follows real AgentSession lifecycle and tool-batch semantics", {
       await modelRuntime.settleCredentialWrites();
     });
     await session.bindExtensions({ mode: "json", onError: (error) => extensionErrors.push(error.error) });
-    await leader.start();
-    const workers = await leader.discover();
-    assert.equal(workers.length, 1);
-    await leader.connect(workers[0]);
+    assert(!session.getActiveToolNames().includes("team_report"));
+    await leader.startLeader();
+    await session.prompt("/team:worker");
+    assert.equal(leader.role, "leader");
     assert(session.getActiveToolNames().includes("team_report"));
     return { leader, session, events, extensionErrors, state };
   }
@@ -156,6 +156,10 @@ test("team follows real AgentSession lifecycle and tool-batch semantics", {
     await session.abort();
     await rejected;
     assert.equal(session.isIdle, true);
+    assert.equal(leader.role, "leader");
+    assert(session.getActiveToolNames().includes("team_report"));
+    state.script = () => response([reportCall("after-cancellation", "New task completed.")]);
+    assert.equal(await leader.dispatch("Try a new task."), "New task completed.");
   });
 
   await t.test("a retryable error does not fail the task before Pi recovers", { timeout: 5000 }, async (t) => {

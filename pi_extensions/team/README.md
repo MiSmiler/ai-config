@@ -10,22 +10,25 @@
    pi -e "D:/02_proj/mismiler/my-ai-toolbox/pi_extensions/team"
    ```
 
-2. 两个实例空闲时，在准备作为 leader 的实例输入 `/team`，选择另一个作为 worker。
-3. 正常告诉 leader 要委派什么工作。worker 会自动执行，leader 收到汇报后继续。
+2. 在一个空闲实例输入 `/team:leader`，开始等待 worker，不设等待超时。
+3. 在另一个空闲实例输入 `/team:worker` 连接；连接最多等待 3 秒，失败后可手动再试。
+4. 正常告诉 leader 要委派什么工作。worker 会自动执行，leader 收到汇报后继续。
 
-目前只支持一对一连接。worker 换 session 后需要重新连接；在 leader 按 Escape 只取消等待，不会停止 worker。
+同机一次只支持一组 team。`/team:disconnect` 停止等待或解除连接；断开、换 session 或 reload 后，双方都要重新执行角色 command。
+
+断开不会停止对方的本地执行。在 leader 等待任务结果时按 Escape，也会解除连接。
 
 长期加载方式见[上级 README](../README.md)。
 
 ## 开发
 
 - `index.ts`：Pi commands、tools 和角色提示。
-- `connection.ts`：实例发现与通信。
+- `connection.ts`：连接管理与通信。
 - `tests/`：通信、extension 和 runtime 测试。
 
 在仓库根目录运行测试（Node.js 24，不调用外部模型 API）：
 
 ```powershell
 $env:PI_TEAM_TEST_HOST = Join-Path (npm root -g) "@earendil-works/pi-coding-agent"
-node --test "pi_extensions/team/tests/*.test.ts"
+node --test --test-concurrency=1 "pi_extensions/team/tests/*.test.ts"
 ```

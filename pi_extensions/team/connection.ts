@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
-import { join } from "node:path";
 
 export const MAX_TEXT_BYTES = 50 * 1024;
 export const MAX_TEXT_LINES = 2000;
+export const TEAM_PORT = 47631;
+const PROTOCOL = "pi-team-v1";
 const MAX_FRAME_BYTES = 1024 * 1024;
 const CONTROL_TIMEOUT_MS = 3000;
 
@@ -13,14 +13,6 @@ export interface Peer {
   name: string;
   cwd: string;
 }
-
-interface Endpoint {
-  id: string;
-  port: number;
-  token: string;
-}
-
-export interface AvailableWorker extends Peer, Endpoint {}
 
 interface ConnectionHooks {
   getInfo(): { name: string; cwd: string; idle: boolean };
@@ -35,12 +27,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function isPeer(value: unknown): value is Peer {
   if (!isObject(value)) return false;
   return typeof value.id === "string" && typeof value.name === "string" && typeof value.cwd === "string";
-}
-
-function isEndpoint(value: unknown): value is Endpoint {
-  if (!isObject(value)) return false;
-  const validPort = Number.isInteger(value.port) && Number(value.port) > 0 && Number(value.port) <= 65535;
-  return typeof value.id === "string" && typeof value.token === "string" && validPort;
 }
 
 function requireText(value: unknown): string {
@@ -67,24 +53,27 @@ class Channel {
   private pending = new Map<string, PendingRequest>();
   closed = false;
   private socket: Socket;
-  private token: string;
+  private handshakeTimer: ReturnType<typeof setTimeout>;
   private onRequest: (method: string, data: unknown) => unknown | Promise<unknown>;
   private onClose: (error: Error) => void;
 
   constructor(
     socket: Socket,
-    token: string,
     onRequest: (method: string, data: unknown) => unknown | Promise<unknown>,
     onClose: (error: Error) => void,
   ) {
     this.socket = socket;
-    this.token = token;
     this.onRequest = onRequest;
     this.onClose = onClose;
+    this.handshakeTimer = setTimeout(() => this.close(new Error("Team handshake timed out.")), CONTROL_TIMEOUT_MS);
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => this.receive(chunk));
     socket.on("error", (error) => this.close(error));
     socket.on("close", () => this.close());
+  }
+
+  activate(): void {
+    clearTimeout(this.handshakeTimer);
   }
 
   request(method: string, data?: unknown, timeout = CONTROL_TIMEOUT_MS): Promise<unknown> {
@@ -96,13 +85,14 @@ class Channel {
         pending.timer = setTimeout(() => this.close(new Error("Team request timed out.")), timeout);
       }
       this.pending.set(id, pending);
-      this.send({ type: "request", id, token: this.token, method, data });
+      this.send({ type: "request", id, method, data });
     });
   }
 
   close(error = new Error("Team peer disconnected.")): void {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.handshakeTimer);
     this.socket.destroy();
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
@@ -113,7 +103,7 @@ class Channel {
   }
 
   private send(message: object): void {
-    if (!this.closed) this.socket.write(`${JSON.stringify(message)}\n`);
+    if (!this.closed) this.socket.write(`${JSON.stringify({ protocol: PROTOCOL, ...message })}\n`);
   }
 
   private receive(chunk: string): void {
@@ -133,7 +123,7 @@ class Channel {
   }
 
   private handle(message: unknown): void {
-    if (!isObject(message) || typeof message.id !== "string") throw new Error("Invalid team frame.");
+    if (!isObject(message) || message.protocol !== PROTOCOL || typeof message.id !== "string") throw new Error("Invalid team frame.");
     if (message.type === "response") {
       const pending = this.pending.get(message.id);
       if (!pending) return;
@@ -144,7 +134,7 @@ class Channel {
       return;
     }
     const validRequest = message.type === "request" && typeof message.method === "string";
-    if (!validRequest || message.token !== this.token) throw new Error("Invalid team request.");
+    if (!validRequest) throw new Error("Invalid team request.");
     void this.respond(message.id, message.method as string, message.data);
   }
 
@@ -168,20 +158,21 @@ interface Link {
 /** One session-scoped endpoint, with at most one peer and one in-flight task. */
 export class TeamConnection {
   private id = randomUUID();
-  private token = randomUUID();
   private server?: Server;
+  private listening?: Promise<void>;
+  private closing?: Promise<void>;
   private channels = new Set<Channel>();
   private link?: Link;
   private connecting = false;
   private dispatching = false;
   private task?: { resolve(text: string): void; reject(error: Error): void; report?: string };
 
-  private directory: string;
   private hooks: ConnectionHooks;
+  private configuredPort: number;
 
-  constructor(directory: string, hooks: ConnectionHooks) {
-    this.directory = directory;
+  constructor(hooks: ConnectionHooks, port = TEAM_PORT) {
     this.hooks = hooks;
+    this.configuredPort = port;
   }
 
   get role(): Link["role"] | undefined {
@@ -196,55 +187,57 @@ export class TeamConnection {
     return this.task !== undefined;
   }
 
-  async start(): Promise<void> {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    const server = createServer((socket) => this.createChannel(socket, this.token));
+  get waiting(): boolean {
+    return !!this.server?.listening && !this.link;
+  }
+
+  get port(): number {
+    const address = this.server?.address();
+    return address && typeof address !== "string" ? address.port : this.configuredPort;
+  }
+
+  async startLeader(): Promise<void> {
+    this.requireUnconnectedIdle();
+    const server = createServer((socket) => {
+      if (this.server !== server) socket.destroy();
+      else this.createChannel(socket);
+    });
     this.server = server;
-    try {
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", resolve);
+    server.on("error", (error) => {
+      if (server.listening && this.server === server) void this.close(error);
+    });
+    this.listening = new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(this.configuredPort, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
       });
-      const address = server.address();
-      if (!address || typeof address === "string") throw new Error("Could not open a local team port.");
-      const endpoint: Endpoint = { id: this.id, token: this.token, port: address.port };
-      await writeFile(this.registryPath(), JSON.stringify(endpoint), { encoding: "utf8", mode: 0o600 });
+    });
+    try {
+      await this.listening;
+      if (this.server !== server) throw new Error("Team listener was cancelled.");
+      this.configuredPort = this.port;
+      this.hooks.onChange();
     } catch (error) {
-      await this.close();
+      if (this.server === server) await this.close();
+      else await this.closing;
+      if (isObject(error) && error.code === "EADDRINUSE") {
+        throw new Error(`Team port ${this.configuredPort} is already in use.`);
+      }
       throw error;
     }
   }
 
-  async discover(): Promise<AvailableWorker[]> {
-    const files = await readdir(this.directory);
-    const candidates = await Promise.all(files.filter((file) => file.endsWith(".json")).map(async (file) => {
-      let channel: Channel | undefined;
-      try {
-        const endpoint: unknown = JSON.parse(await readFile(join(this.directory, file), "utf8"));
-        if (!isEndpoint(endpoint) || endpoint.id === this.id) return undefined;
-        channel = this.createChannel(createConnection({ host: "127.0.0.1", port: endpoint.port }), endpoint.token);
-        const info = await channel.request("probe");
-        if (!isPeer(info) || info.id !== endpoint.id) return undefined;
-        if (!isObject(info) || info.available !== true) return undefined;
-        return { ...endpoint, id: info.id, name: info.name, cwd: info.cwd };
-      } catch {
-        // Crashed sessions can leave registry files behind; only live endpoints are selectable.
-        return undefined;
-      } finally {
-        channel?.close();
-      }
-    }));
-    return candidates.filter((candidate): candidate is AvailableWorker => candidate !== undefined);
-  }
-
-  async connect(worker: AvailableWorker): Promise<void> {
-    if (!this.available()) throw new Error("Only an idle, unconnected instance can select a worker.");
+  async connectWorker(): Promise<void> {
+    this.requireUnconnectedIdle();
     this.connecting = true;
-    const channel = this.createChannel(createConnection({ host: "127.0.0.1", port: worker.port }), worker.token);
+    const channel = this.createChannel(createConnection({ host: "127.0.0.1", port: this.configuredPort }));
     try {
       const peer = await channel.request("connect", this.info());
-      if (!isPeer(peer) || peer.id !== worker.id || channel.closed) throw new Error("Invalid worker handshake.");
-      this.link = { role: "leader", peer, channel };
+      if (!isPeer(peer) || peer.id === this.id || channel.closed) throw new Error("Invalid leader handshake.");
+      if (!this.hooks.getInfo().idle) throw new Error("This instance became busy before pairing completed.");
+      this.link = { role: "worker", peer, channel };
+      channel.activate();
       this.hooks.onChange();
     } catch (error) {
       channel.close();
@@ -256,7 +249,7 @@ export class TeamConnection {
 
   async dispatch(text: string, signal?: AbortSignal): Promise<string> {
     const link = this.link;
-    if (link?.role !== "leader") throw new Error("Connect to a worker with /team before dispatching a task.");
+    if (link?.role !== "leader") throw new Error("Pair using /team:leader and /team:worker before dispatching a task.");
     if (this.dispatching) throw new Error("A team task is already in progress.");
     requireText(text);
     signal?.throwIfAborted();
@@ -292,16 +285,28 @@ export class TeamConnection {
     task.resolve(task.report);
   }
 
-  async close(): Promise<void> {
+  async close(error = new Error("Team peer disconnected.")): Promise<void> {
+    if (this.closing) return this.closing;
     const server = this.server;
+    const listening = this.listening;
     this.server = undefined;
-    for (const channel of this.channels) channel.close();
-    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(this.registryPath(), { force: true });
-  }
-
-  private registryPath(): string {
-    return join(this.directory, `${this.id}.json`);
+    this.listening = undefined;
+    this.link = undefined;
+    const task = this.task;
+    this.task = undefined;
+    task?.reject(error);
+    for (const channel of this.channels) channel.close(error);
+    this.closing = (async () => {
+      // A disconnect can arrive before listen() completes; release that port before allowing another start.
+      await listening?.catch(() => {});
+      if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    })();
+    try {
+      await this.closing;
+    } finally {
+      this.closing = undefined;
+      this.hooks.onChange();
+    }
   }
 
   private info(): Peer {
@@ -309,23 +314,20 @@ export class TeamConnection {
     return { id: this.id, name: info.name, cwd: info.cwd };
   }
 
-  private available(): boolean {
-    return !!this.server?.listening && !this.link && !this.connecting && this.hooks.getInfo().idle;
+  private requireUnconnectedIdle(): void {
+    const hasConnection = this.server || this.link || this.connecting || this.closing;
+    if (hasConnection) throw new Error("Already waiting, connecting, or connected. Use /team:disconnect first.");
+    if (!this.hooks.getInfo().idle) throw new Error("Wait for this instance to become idle before connecting.");
   }
 
-  private createChannel(socket: Socket, token: string): Channel {
+  private createChannel(socket: Socket): Channel {
     const channel: Channel = new Channel(
       socket,
-      token,
       (method, data) => this.handleRequest(channel, method, data),
       (error) => {
         this.channels.delete(channel);
         if (this.link?.channel !== channel) return;
-        this.link = undefined;
-        const task = this.task;
-        this.task = undefined;
-        task?.reject(error);
-        this.hooks.onChange();
+        void this.close(error);
       },
     );
     this.channels.add(channel);
@@ -333,11 +335,12 @@ export class TeamConnection {
   }
 
   private handleRequest(channel: Channel, method: string, data: unknown): unknown | Promise<unknown> {
-    if (method === "probe") return { ...this.info(), available: this.available() };
     if (method === "connect") {
-      if (!this.available()) throw new Error("This instance is busy or already connected.");
-      if (!isPeer(data) || data.id === this.id) throw new Error("Invalid leader handshake.");
-      this.link = { role: "worker", peer: data, channel };
+      if (!this.server?.listening || this.link) throw new Error("The leader is already connected or no longer waiting.");
+      if (!this.hooks.getInfo().idle) throw new Error("The leader is busy. Try /team:worker again when it is idle.");
+      if (!isPeer(data) || data.id === this.id) throw new Error("Invalid worker handshake.");
+      this.link = { role: "leader", peer: data, channel };
+      channel.activate();
       this.hooks.onChange();
       return this.info();
     }

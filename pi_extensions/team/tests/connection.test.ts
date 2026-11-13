@@ -1,68 +1,113 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { createConnection } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createConnection, createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import { MAX_TEXT_BYTES, TeamConnection } from "../connection.ts";
 
 async function fixture(t: TestContext) {
-  const directory = await mkdtemp(join(tmpdir(), "pi-team-test-"));
   const connections: TeamConnection[] = [];
   t.after(async () => {
     await Promise.all(connections.map((connection) => connection.close()));
-    await rm(directory, { recursive: true, force: true });
   });
-  async function create(name: string) {
+  function create(name: string, port = 0) {
     const state = { idle: true, tasks: [] as string[], onTask: (_text: string) => {} };
-    const connection = new TeamConnection(directory, {
+    const connection = new TeamConnection({
       getInfo: () => ({ name, cwd: `/projects/${name}`, idle: state.idle }),
       onTask: (text) => {
         state.tasks.push(text);
         state.onTask(text);
       },
       onChange: () => {},
-    });
+    }, port);
     connections.push(connection);
-    await connection.start();
     return { connection, state };
   }
-  const leader = await create("leader");
-  const worker = await create("worker");
-  return { directory, create, leader, worker };
+  const leader = create("leader");
+  await leader.connection.startLeader();
+  const worker = create("worker", leader.connection.port);
+  return { create, leader, worker };
 }
 
 async function eventually(predicate: () => boolean) {
-  for (let attempt = 0; attempt < 200; attempt++) {
+  for (let attempt = 0; attempt < 400; attempt++) {
     if (predicate()) return;
     await delay(5);
   }
   assert.fail("Expected condition was not reached.");
 }
 
-test("discovery finds live idle peers, excludes self, and reads current metadata", { timeout: 5000 }, async (t) => {
-  const { leader, worker, directory } = await fixture(t);
-  const workers = await leader.connection.discover();
-  assert.equal(workers.length, 1);
-  assert.equal(workers[0].name, "worker");
-  assert.equal(workers[0].cwd, "/projects/worker");
-  const records = await Promise.all((await readdir(directory)).map(async (file) => JSON.parse(await readFile(join(directory, file), "utf8"))));
-  assert.equal(records.length, 2);
-  assert.deepEqual(Object.keys(records[0]).sort(), ["id", "port", "token"]);
+async function silentServer(t: TestContext) {
+  const sockets: Socket[] = [];
+  const server = createServer((socket) => { sockets.push(socket); });
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  return { port: address.port, sockets };
+}
+
+test("leader waits without a deadline and roles appear only after an explicit worker connection", { timeout: 6000 }, async (t) => {
+  const { leader, worker } = await fixture(t);
+  assert.equal(leader.connection.waiting, true);
+  assert.equal(leader.connection.role, undefined);
+  assert.equal(worker.connection.role, undefined);
+  await delay(3100);
+  assert.equal(leader.connection.waiting, true);
+  await worker.connection.connectWorker();
+  assert.equal(leader.connection.waiting, false);
+  assert.equal(leader.connection.role, "leader");
+  assert.equal(worker.connection.role, "worker");
+  assert.equal(worker.connection.peer?.name, "leader");
+  assert.equal(leader.connection.peer?.cwd, "/projects/worker");
+});
+
+test("a second leader cannot take the occupied port or disturb its owner", { timeout: 5000 }, async (t) => {
+  const { leader, worker, create } = await fixture(t);
+  const other = create("other", leader.connection.port);
+  await assert.rejects(other.connection.startLeader(), /already in use/);
+  assert.equal(other.connection.waiting, false);
+  assert.equal(leader.connection.waiting, true);
+  await worker.connection.connectWorker();
+  assert.equal(leader.connection.role, "leader");
+});
+
+test("both instances must be idle to pair, and a busy leader keeps listening after rejection", { timeout: 5000 }, async (t) => {
+  const { leader, worker, create } = await fixture(t);
+  const other = create("busy");
+  other.state.idle = false;
+  await assert.rejects(other.connection.startLeader(), /become idle/);
   worker.state.idle = false;
-  assert.deepEqual(await leader.connection.discover(), []);
+  await assert.rejects(worker.connection.connectWorker(), /become idle/);
+  worker.state.idle = true;
+  leader.state.idle = false;
+  await assert.rejects(worker.connection.connectWorker(), /leader is busy/);
+  assert.equal(leader.connection.waiting, true);
+  assert.equal(worker.connection.role, undefined);
+  leader.state.idle = true;
+  await worker.connection.connectWorker();
+  assert.equal(worker.connection.role, "worker");
+});
+
+test("simultaneous workers cannot both claim the same leader", { timeout: 5000 }, async (t) => {
+  const { leader, worker, create } = await fixture(t);
+  const other = create("other", leader.connection.port);
+  const results = await Promise.allSettled([worker.connection.connectWorker(), other.connection.connectWorker()]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal([worker, other].filter((instance) => instance.connection.role === "worker").length, 1);
+  const chosen = worker.connection.role ? "worker" : "other";
+  assert.equal(leader.connection.peer?.name, chosen);
 });
 
 test("dispatch blocks until the worker reports and settles, then permits another task", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
-  await leader.connection.connect((await leader.connection.discover())[0]);
-  assert.equal(leader.connection.role, "leader");
-  assert.equal(worker.connection.role, "worker");
-  assert.equal(worker.connection.peer?.name, "leader");
+  await worker.connection.connectWorker();
   let finished = false;
   const report = leader.connection.dispatch("Explore authentication.").then((text) => {
     finished = true;
@@ -87,23 +132,23 @@ test("dispatch blocks until the worker reports and settles, then permits another
   assert.equal(await next, "Tests are in auth.test.ts.");
 });
 
-test("connected instances cannot form nested or multiple teams", { timeout: 5000 }, async (t) => {
+test("waiting and connected instances cannot switch roles or form additional teams", { timeout: 5000 }, async (t) => {
   const { leader, worker, create } = await fixture(t);
-  const third = await create("third");
-  const candidates = await leader.connection.discover();
-  const chosen = candidates.find((candidate) => candidate.name === "worker")!;
-  const other = candidates.find((candidate) => candidate.name === "third")!;
-  await leader.connection.connect(chosen);
-  await assert.rejects(worker.connection.connect(other), /unconnected/);
-  await assert.rejects(leader.connection.connect(other), /unconnected/);
-  assert.deepEqual(await third.connection.discover(), []);
-  await assert.rejects(third.connection.connect(chosen), /already connected/);
+  await assert.rejects(leader.connection.startLeader(), /disconnect first/);
+  await assert.rejects(leader.connection.connectWorker(), /disconnect first/);
+  await worker.connection.connectWorker();
+  await assert.rejects(worker.connection.startLeader(), /disconnect first/);
+  await assert.rejects(worker.connection.connectWorker(), /disconnect first/);
+  const third = create("third", leader.connection.port);
+  await assert.rejects(third.connection.connectWorker(), /already connected/);
   assert.equal(third.connection.role, undefined);
+  assert.equal(leader.connection.peer?.name, "worker");
+  assert.equal(worker.connection.role, "worker");
 });
 
 test("busy workers reject new tasks without losing the connection", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
-  await leader.connection.connect((await leader.connection.discover())[0]);
+  await worker.connection.connectWorker();
   worker.state.idle = false;
   await assert.rejects(leader.connection.dispatch("Explore."), /busy/);
   assert.equal(leader.connection.role, "leader");
@@ -119,12 +164,12 @@ test("busy workers reject new tasks without losing the connection", { timeout: 5
 test("only one dispatch is allowed and only workers with a task can report", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
   assert.throws(() => worker.connection.report("No task."), /no leader task/);
-  await assert.rejects(leader.connection.dispatch("No connection."), /Connect to a worker/);
-  await leader.connection.connect((await leader.connection.discover())[0]);
+  await assert.rejects(leader.connection.dispatch("No connection."), /Pair using/);
+  await worker.connection.connectWorker();
   const report = leader.connection.dispatch("Explore.");
   await eventually(() => worker.state.tasks.length === 1);
   await assert.rejects(leader.connection.dispatch("Another task."), /already in progress/);
-  await assert.rejects(worker.connection.dispatch("Nested task."), /Connect to a worker/);
+  await assert.rejects(worker.connection.dispatch("Nested task."), /Pair using/);
   assert.throws(() => leader.connection.report("Wrong role."), /no leader task/);
   worker.connection.report("Done.");
   worker.connection.finishTask();
@@ -132,20 +177,64 @@ test("only one dispatch is allowed and only workers with a task can report", { t
   assert.throws(() => worker.connection.report("Duplicate."), /no leader task/);
 });
 
-test("disconnect rejects an outstanding dispatch and clears both roles", { timeout: 5000 }, async (t) => {
+for (const side of ["leader", "worker"] as const) {
+  test(`${side} disconnect rejects pending work, clears both roles, and requires both commands again`, { timeout: 5000 }, async (t) => {
+    const { leader, worker } = await fixture(t);
+    await worker.connection.connectWorker();
+    const rejected = assert.rejects(leader.connection.dispatch("Explore."), /disconnected/);
+    await eventually(() => worker.state.tasks.length === 1);
+    await (side === "leader" ? leader : worker).connection.close();
+    await rejected;
+    await eventually(() => leader.connection.role === undefined && worker.connection.role === undefined);
+    await leader.connection.close();
+    assert.equal(leader.connection.waiting, false);
+    await assert.rejects(worker.connection.connectWorker(), /ECONNREFUSED/);
+    await leader.connection.startLeader();
+    await worker.connection.connectWorker();
+    assert.equal(worker.connection.role, "worker");
+  });
+}
+
+test("stopping a listener releases its port and is idempotent", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
-  await leader.connection.connect((await leader.connection.discover())[0]);
-  const rejected = assert.rejects(leader.connection.dispatch("Explore."), /disconnected/);
-  await eventually(() => worker.state.tasks.length === 1);
-  await worker.connection.close();
-  await rejected;
-  await eventually(() => leader.connection.role === undefined);
-  assert.equal(worker.connection.role, undefined);
+  await leader.connection.close();
+  await leader.connection.close();
+  assert.equal(leader.connection.waiting, false);
+  await assert.rejects(worker.connection.connectWorker(), /ECONNREFUSED/);
+  await leader.connection.startLeader();
+  await worker.connection.connectWorker();
+  assert.equal(leader.connection.role, "leader");
 });
 
-test("Escape-style cancellation stops waiting without claiming to stop local worker execution", { timeout: 5000 }, async (t) => {
+test("disconnect during listener startup cancels it without leaking the port", { timeout: 5000 }, async (t) => {
+  const { leader, worker, create } = await fixture(t);
+  const port = leader.connection.port;
+  await leader.connection.close();
+  const replacement = create("replacement", port);
+  const starting = replacement.connection.startLeader();
+  const rejected = assert.rejects(starting, /cancelled/);
+  await replacement.connection.close();
+  await rejected;
+  await replacement.connection.startLeader();
+  await worker.connection.connectWorker();
+  assert.equal(replacement.connection.role, "leader");
+});
+
+test("unpaired clients cannot prevent disconnect from releasing the port", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
-  await leader.connection.connect((await leader.connection.discover())[0]);
+  const socket = createConnection({ host: "127.0.0.1", port: leader.connection.port });
+  socket.on("error", () => {});
+  t.after(() => socket.destroy());
+  await once(socket, "connect");
+  await leader.connection.close();
+  await leader.connection.startLeader();
+  await worker.connection.connectWorker();
+  assert.equal(worker.connection.role, "worker");
+});
+
+test("Escape-style cancellation disconnects without stopping local worker execution", { timeout: 5000 }, async (t) => {
+  const { leader, worker } = await fixture(t);
+  await worker.connection.connectWorker();
   const controller = new AbortController();
   const rejected = assert.rejects(leader.connection.dispatch("Explore.", controller.signal), /cancelled/);
   await eventually(() => worker.state.tasks.length === 1);
@@ -153,13 +242,14 @@ test("Escape-style cancellation stops waiting without claiming to stop local wor
   controller.abort();
   await rejected;
   await eventually(() => worker.connection.role === undefined);
+  assert.equal(leader.connection.waiting, false);
   assert.equal(worker.state.idle, false);
   assert.throws(() => worker.connection.report("Late result."), /no leader task/);
 });
 
 test("empty and oversized messages are rejected while allowing a shorter report", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
-  await leader.connection.connect((await leader.connection.discover())[0]);
+  await worker.connection.connectWorker();
   await assert.rejects(leader.connection.dispatch("  "), /non-empty/);
   await assert.rejects(leader.connection.dispatch("x".repeat(MAX_TEXT_BYTES + 1)), /50 KiB/);
   const report = leader.connection.dispatch("Explore.");
@@ -174,14 +264,14 @@ test("empty and oversized messages are rejected while allowing a shorter report"
 test("task injection failure is returned to the leader", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
   worker.state.onTask = () => { throw new Error("Cannot inject the task."); };
-  await leader.connection.connect((await leader.connection.discover())[0]);
+  await worker.connection.connectWorker();
   await assert.rejects(leader.connection.dispatch("Explore."), /Cannot inject/);
   assert.throws(() => worker.connection.report("No task."), /no leader task/);
 });
 
 test("settled failures discard prepared reports and allow another task", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
-  await leader.connection.connect((await leader.connection.discover())[0]);
+  await worker.connection.connectWorker();
   const rejected = assert.rejects(leader.connection.dispatch("Explore."), /Worker failed/);
   await eventually(() => worker.state.tasks.length === 1);
   worker.connection.report("This result must not be delivered.");
@@ -198,44 +288,73 @@ test("settled failures discard prepared reports and allow another task", { timeo
   assert.equal(await next, "Recovered.");
 });
 
-test("stale or malformed registry entries are ignored and shutdown removes only owned records", { timeout: 5000 }, async (t) => {
-  const { leader, worker, directory } = await fixture(t);
-  await writeFile(join(directory, "broken.json"), "not json");
-  await writeFile(join(directory, "invalid.json"), JSON.stringify({ port: -1 }));
-  await worker.connection.close();
-  await writeFile(join(directory, "stale.json"), JSON.stringify({ id: "stale", port: 1, token: "stale" }));
-  assert.deepEqual(await leader.connection.discover(), []);
+test("an absent leader fails promptly without starting a listener or retrying", { timeout: 5000 }, async (t) => {
+  const { leader, worker } = await fixture(t);
   await leader.connection.close();
-  await leader.connection.close();
-  assert.deepEqual((await readdir(directory)).sort(), ["broken.json", "invalid.json", "stale.json"]);
+  await assert.rejects(worker.connection.connectWorker(), /ECONNREFUSED/);
+  assert.equal(worker.connection.role, undefined);
+  assert.equal(worker.connection.waiting, false);
 });
 
-test("invalid tokens and malformed frames do not claim a worker or crash its server", { timeout: 5000 }, async (t) => {
+test("an unresponsive peer times out once within the connection deadline", { timeout: 6000 }, async (t) => {
+  const { create } = await fixture(t);
+  const server = await silentServer(t);
+  const worker = create("worker", server.port);
+  await assert.rejects(worker.connection.connectWorker(), /timed out/);
+  await delay(20);
+  assert.equal(server.sockets.length, 1);
+  assert.equal(worker.connection.role, undefined);
+});
+
+test("disconnect cancels an in-flight worker handshake", { timeout: 5000 }, async (t) => {
+  const { create } = await fixture(t);
+  const server = await silentServer(t);
+  const worker = create("worker", server.port);
+  const rejected = assert.rejects(worker.connection.connectWorker(), /disconnected/);
+  await eventually(() => server.sockets.length === 1);
+  await worker.connection.close();
+  await rejected;
+  assert.equal(worker.connection.role, undefined);
+});
+
+test("a worker that becomes busy during its handshake does not gain a role", { timeout: 5000 }, async (t) => {
+  const { create } = await fixture(t);
+  const server = await silentServer(t);
+  const worker = create("worker", server.port);
+  const rejected = assert.rejects(worker.connection.connectWorker(), /became busy/);
+  await eventually(() => server.sockets.length === 1);
+  const request = JSON.parse(String((await once(server.sockets[0], "data"))[0]));
+  worker.state.idle = false;
+  server.sockets[0].write(`${JSON.stringify({
+    protocol: "pi-team-v1", type: "response", id: request.id, ok: true,
+    data: { id: "fake-leader", name: "leader", cwd: "/project" },
+  })}\n`);
+  await rejected;
+  assert.equal(worker.connection.role, undefined);
+});
+
+test("malformed clients do not claim the leader or cancel its listener", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
-  const endpoint = (await leader.connection.discover())[0];
-  for (const frame of ["not json\n", `${JSON.stringify({ type: "request", id: "bad", method: "connect", token: "wrong" })}\n`]) {
+  for (const frame of ["not json\n", `${JSON.stringify({ protocol: "another-app", type: "request", id: "bad", method: "connect" })}\n`]) {
     await new Promise<void>((resolve, reject) => {
-      const socket = createConnection({ host: "127.0.0.1", port: endpoint.port });
+      const socket = createConnection({ host: "127.0.0.1", port: leader.connection.port });
       socket.on("error", reject);
       socket.on("close", () => resolve());
       socket.on("connect", () => socket.write(frame));
     });
-    assert.equal(worker.connection.role, undefined);
+    assert.equal(leader.connection.waiting, true);
+    assert.equal(leader.connection.role, undefined);
   }
-  await leader.connection.connect(endpoint);
+  await worker.connection.connectWorker();
   assert.equal(worker.connection.role, "worker");
 });
 
-test("discovery and blocking reports work across separate Node processes", { timeout: 5000 }, async (t) => {
-  const { leader, worker, directory } = await fixture(t);
-  await worker.connection.close();
-  const child = fork(new URL("./fixtures/fake-worker.ts", import.meta.url), [directory], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
+test("pairing and blocking reports work across separate Node processes", { timeout: 5000 }, async (t) => {
+  const { leader } = await fixture(t);
+  const child = fork(new URL("./fixtures/fake-worker.ts", import.meta.url), [String(leader.connection.port)], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
   t.after(() => { child.kill(); });
-  assert.deepEqual((await once(child, "message"))[0], { type: "ready" });
-  const workers = await leader.connection.discover();
-  assert.equal(workers.length, 1);
-  assert.equal(workers[0].name, "process-worker");
-  await leader.connection.connect(workers[0]);
+  assert.equal(((await once(child, "message"))[0] as { type: string }).type, "ready");
+  assert.equal(leader.connection.peer?.name, "process-worker");
   const received = once(child, "message");
   const report = leader.connection.dispatch("Explore across processes.");
   assert.deepEqual((await received)[0], { type: "task", text: "Explore across processes." });
@@ -246,23 +365,60 @@ test("discovery and blocking reports work across separate Node processes", { tim
   assert.equal((await exited)[0], 0);
 });
 
-test("TCP framing handles fragmented UTF-8 and multiple requests in one chunk", { timeout: 5000 }, async (t) => {
+test("a crashed worker releases the waiting leader and does not restart its listener", { timeout: 5000 }, async (t) => {
   const { leader, worker } = await fixture(t);
-  const endpoint = (await leader.connection.discover())[0];
-  const socket = createConnection({ host: "127.0.0.1", port: endpoint.port });
+  const child = fork(new URL("./fixtures/fake-worker.ts", import.meta.url), [String(leader.connection.port)], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
+  t.after(() => { child.kill(); });
+  await once(child, "message");
+  const received = once(child, "message");
+  const rejected = assert.rejects(leader.connection.dispatch("Explore."), /disconnected|ECONNRESET/);
+  await received;
+  const exited = once(child, "exit");
+  child.kill("SIGKILL");
+  await Promise.all([exited, rejected]);
+  assert.equal(leader.connection.role, undefined);
+  assert.equal(leader.connection.waiting, false);
+  await leader.connection.close();
+  await assert.rejects(worker.connection.connectWorker(), /ECONNREFUSED/);
+  await leader.connection.startLeader();
+  await worker.connection.connectWorker();
+  assert.equal(worker.connection.role, "worker");
+});
+
+test("a crashed leader leaves no listener and its port can be reused", { timeout: 5000 }, async (t) => {
+  const { leader, worker } = await fixture(t);
+  const port = leader.connection.port;
+  await leader.connection.close();
+  const child = fork(new URL("./fixtures/fake-worker.ts", import.meta.url), [String(port), "leader"], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
+  t.after(() => { child.kill(); });
+  await once(child, "message");
+  await worker.connection.connectWorker();
+  const exited = once(child, "exit");
+  child.kill("SIGKILL");
+  await exited;
+  await eventually(() => worker.connection.role === undefined);
+  await worker.connection.close();
+  await leader.connection.startLeader();
+  await worker.connection.connectWorker();
+  assert.equal(leader.connection.role, "leader");
+});
+
+test("TCP framing handles fragmented UTF-8 and multiple requests in one chunk", { timeout: 5000 }, async (t) => {
+  const { leader } = await fixture(t);
+  const socket = createConnection({ host: "127.0.0.1", port: leader.connection.port });
   t.after(() => socket.destroy());
   const lines = createInterface({ input: socket });
   t.after(() => lines.close());
   const replies = lines[Symbol.asyncIterator]();
-  const connect = Buffer.from(`${JSON.stringify({ type: "request", id: "connect", token: endpoint.token, method: "connect", data: { id: "raw-leader", name: "caf\u00e9", cwd: "/project" } })}\n`);
+  const connect = Buffer.from(`${JSON.stringify({ protocol: "pi-team-v1", type: "request", id: "connect", method: "connect", data: { id: "raw-worker", name: "caf\u00e9", cwd: "/project" } })}\n`);
   const split = connect.indexOf(Buffer.from("\u00e9")) + 1;
   socket.write(connect.subarray(0, split));
   await delay(10);
   socket.write(connect.subarray(split));
   assert.equal(JSON.parse((await replies.next()).value!).ok, true);
-  assert.equal(worker.connection.peer?.name, "caf\u00e9");
-  const probe = (id: string) => `${JSON.stringify({ type: "request", id, token: endpoint.token, method: "probe" })}\n`;
-  socket.write(probe("one") + probe("two"));
+  assert.equal(leader.connection.peer?.name, "caf\u00e9");
+  const request = (id: string) => `${JSON.stringify({ protocol: "pi-team-v1", type: "request", id, method: "unknown" })}\n`;
+  socket.write(request("one") + request("two"));
   assert.equal(JSON.parse((await replies.next()).value!).id, "one");
   assert.equal(JSON.parse((await replies.next()).value!).id, "two");
 });

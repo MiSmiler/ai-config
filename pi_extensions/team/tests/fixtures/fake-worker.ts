@@ -1,10 +1,10 @@
 import { TeamConnection } from "../../connection.ts";
 
-const connection = new TeamConnection(process.argv[2], {
+const connection = new TeamConnection({
   getInfo: () => ({ name: "process-worker", cwd: "/projects/process-worker", idle: true }),
   onTask: (text) => { process.send?.({ type: "task", text }); },
   onChange: () => {},
-});
+}, Number(process.argv[2]));
 
 process.on("message", (message: unknown) => {
   if (message === "report") {
@@ -17,5 +17,6 @@ process.on("message", (message: unknown) => {
 });
 process.on("disconnect", () => { void connection.close(); });
 
-await connection.start();
+if (process.argv[3] === "leader") await connection.startLeader();
+else await connection.connectWorker();
 process.send?.({ type: "ready" });

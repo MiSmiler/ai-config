@@ -33,7 +33,7 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
     const extension = loaded.extensions[0];
     const messages: Array<{ message: Parameters<ExtensionRuntime["sendMessage"]>[0]; options: unknown }> = [];
     const notifications: string[] = [];
-    const state = { idle: true, selectCount: 0, active: ["read", "bash"], status: undefined as string | undefined };
+    const state = { idle: true, pending: false, active: ["read", "bash"], status: undefined as string | undefined };
     const runtime = loaded.runtime;
     runtime.getActiveTools = () => state.active;
     runtime.setActiveTools = (names) => { state.active = [...names]; };
@@ -46,7 +46,7 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
       mode: "tui",
       cwd: `/projects/${name}`,
       isIdle: () => state.idle,
-      hasPendingMessages: () => false,
+      hasPendingMessages: () => state.pending,
       sessionManager: {
         getSessionName: () => name,
         getSessionId: () => name,
@@ -54,10 +54,6 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
       ui: {
         notify: (text: string) => notifications.push(text),
         setStatus: (_key: string, value: string | undefined) => { state.status = value; },
-        select: async (_title: string, labels: string[]) => {
-          state.selectCount++;
-          return labels[0];
-        },
       },
     } as unknown as ExtensionCommandContext & ExtensionToolContext;
     async function emit(name: string, event: unknown) {
@@ -66,7 +62,10 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
       }
     }
     t.after(() => emit("session_shutdown", { reason: "quit" }));
-    return { extension, messages, notifications, state, ctx, emit };
+    async function command(name: string) {
+      await extension.commands.get(name)!.handler("", ctx);
+    }
+    return { extension, messages, notifications, state, ctx, emit, command };
   }
 
   const leader = await instance("leader");
@@ -76,17 +75,41 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
   await worker.emit("session_start", { reason: "startup" });
   assert.deepEqual(leader.state.active, ["read", "bash"]);
   assert.deepEqual(worker.state.active, ["read", "bash"]);
-  await leader.extension.commands.get("team")!.handler("", leader.ctx);
+  assert.deepEqual([...leader.extension.commands.keys()].sort(), ["team:disconnect", "team:leader", "team:worker"]);
+  assert.deepEqual(await readdir(directory), []);
+  leader.state.idle = false;
+  await leader.command("team:leader");
+  assert.match(leader.notifications.at(-1)!, /become idle/);
+  leader.state.idle = true;
+  worker.state.pending = true;
+  await worker.command("team:worker");
+  assert.match(worker.notifications.at(-1)!, /become idle/);
+  worker.state.pending = false;
+
+  await leader.command("team:leader");
+  assert.match(leader.state.status!, /waiting for worker/);
+  assert.deepEqual(leader.state.active, ["read", "bash"]);
+  const leaderPrompt = { systemPromptOptions: { sections: {} as Record<string, string> } };
+  const workerPrompt = { systemPromptOptions: { sections: {} as Record<string, string> } };
+  await leader.emit("before_agent_start", leaderPrompt);
+  assert.equal(leaderPrompt.systemPromptOptions.sections.team, undefined);
+  await leader.command("team:worker");
+  assert.match(leader.notifications.at(-1)!, /Already waiting/);
+  leader.state.idle = false;
+  await worker.command("team:worker");
+  assert.match(worker.notifications.at(-1)!, /leader is busy/);
+  assert.match(leader.state.status!, /waiting for worker/);
+  leader.state.idle = true;
+  await worker.command("team:worker");
   assert.deepEqual(leader.state.active, ["read", "bash", "team_dispatch"]);
   assert.deepEqual(worker.state.active, ["read", "bash", "team_report"]);
   assert.match(leader.state.status!, /leader -> worker/);
   assert.match(worker.state.status!, /worker -> leader/);
 
-  await worker.extension.commands.get("team")!.handler("", worker.ctx);
-  assert.equal(worker.state.selectCount, 0);
+  await worker.command("team:leader");
   assert.match(worker.notifications.at(-1)!, /Already connected as worker/);
-  const leaderPrompt = { systemPromptOptions: { sections: {} as Record<string, string> } };
-  const workerPrompt = { systemPromptOptions: { sections: {} as Record<string, string> } };
+  await leader.command("team:worker");
+  assert.match(leader.notifications.at(-1)!, /Already connected as leader/);
   await leader.emit("before_agent_start", leaderPrompt);
   await worker.emit("before_agent_start", workerPrompt);
   assert.match(leaderPrompt.systemPromptOptions.sections.team, /team_dispatch/);
@@ -116,11 +139,43 @@ test("Pi loader and tools complete a blocking leader-worker round trip", {
   assert.deepEqual(result.content, [{ type: "text", text: "Authentication starts in auth.ts." }]);
   assert.equal(leader.messages.length, 0);
 
+  const disconnected = assert.rejects(dispatch.execute("disconnect-test", { task: "Keep exploring." }, undefined, undefined, leader.ctx), /disconnected/);
+  for (let attempt = 0; worker.messages.length < 2 && attempt < 200; attempt++) await delay(5);
+  assert.equal(worker.messages.length, 2);
+  assert.equal(worker.state.idle, false);
+  await worker.command("team:disconnect");
+  await disconnected;
+  assert.equal(worker.state.idle, false);
+  for (let attempt = 0; leader.state.active.includes("team_dispatch") && attempt < 200; attempt++) await delay(5);
+  assert.deepEqual(leader.state.active, ["read", "bash"]);
+  assert.deepEqual(worker.state.active, ["read", "bash"]);
+  assert.equal(leader.state.status, undefined);
+  assert.equal(worker.state.status, undefined);
+  await leader.emit("before_agent_start", leaderPrompt);
+  assert.equal(leaderPrompt.systemPromptOptions.sections.team, undefined);
+  worker.state.idle = true;
+  await worker.command("team:worker");
+  assert.match(worker.notifications.at(-1)!, /ECONNREFUSED/);
+
+  await leader.command("team:leader");
+  await leader.command("team:disconnect");
+  assert.equal(leader.state.status, undefined);
+  await leader.command("team:disconnect");
+  assert.match(leader.notifications.at(-1)!, /not connected or waiting/);
+
+  await leader.command("team:leader");
+  await worker.command("team:worker");
   await worker.emit("session_shutdown", { reason: "reload" });
   for (let attempt = 0; leader.state.active.includes("team_dispatch") && attempt < 200; attempt++) await delay(5);
   assert.deepEqual(leader.state.active, ["read", "bash"]);
-  await leader.emit("before_agent_start", leaderPrompt);
-  assert.equal(leaderPrompt.systemPromptOptions.sections.team, undefined);
+  assert.equal(leader.state.status, undefined);
+  await worker.emit("session_start", { reason: "reload" });
+  await worker.command("team:worker");
+  assert.match(worker.notifications.at(-1)!, /ECONNREFUSED/);
+  await leader.command("team:leader");
+  await worker.command("team:worker");
+  assert.deepEqual(worker.state.active, ["read", "bash", "team_report"]);
   await leader.emit("session_shutdown", { reason: "quit" });
-  assert.deepEqual(await readdir(join(directory, "team")), []);
+  await worker.emit("session_shutdown", { reason: "quit" });
+  assert.deepEqual(await readdir(directory), []);
 });

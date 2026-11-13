@@ -1,5 +1,4 @@
-import { join } from "node:path";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { MAX_TEXT_BYTES, TeamConnection } from "./connection.ts";
 
@@ -21,16 +20,19 @@ export default function team(pi: ExtensionAPI) {
     if (role === "worker") active.push("team_report");
     pi.setActiveTools(active);
     if (ctx.hasUI) {
-      ctx.ui.setStatus("team", role && peer ? `team: ${role} -> ${peer.name}` : undefined);
+      let status: string | undefined;
+      if (role && peer) status = `team: ${role} -> ${peer.name}`;
+      else if (connection?.waiting) status = "team: waiting for worker";
+      ctx.ui.setStatus("team", status);
       if (role && peer) ctx.ui.notify(`Team connected as ${role} to ${peer.name}.`, "info");
       else if (previousRole) ctx.ui.notify("Team disconnected. Local worker execution was not stopped.", "warning");
     }
     previousRole = role;
   }
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", (_event, ctx) => {
     currentContext = ctx;
-    const endpoint = new TeamConnection(join(getAgentDir(), "team"), {
+    const endpoint = new TeamConnection({
       getInfo: () => ({
         name: ctx.sessionManager.getSessionName() || ctx.sessionManager.getSessionId().slice(0, 8),
         cwd: ctx.cwd,
@@ -48,13 +50,7 @@ export default function team(pi: ExtensionAPI) {
       onChange: updateRole,
     });
     connection = endpoint;
-    try {
-      await endpoint.start();
-      updateRole();
-    } catch (error) {
-      connection = undefined;
-      if (ctx.hasUI) ctx.ui.notify(`Could not start team: ${error instanceof Error ? error.message : String(error)}`, "error");
-    }
+    updateRole();
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
@@ -122,37 +118,50 @@ export default function team(pi: ExtensionAPI) {
     };
   });
 
-  pi.registerCommand("team", {
-    description: "Select another Pi instance as your worker, or show the current connection",
-    handler: async (_args, ctx) => {
-      if (!ctx.hasUI) return;
-      const endpoint = connection;
-      if (!endpoint) {
-        ctx.ui.notify("Team is unavailable. Reload the extension and try again.", "warning");
-        return;
-      }
-      if (endpoint.role) {
-        ctx.ui.notify(`Already connected as ${endpoint.role} to ${endpoint.peer?.name}. Only one leader-worker pair is supported.`, "info");
-        return;
-      }
-      if (!ctx.isIdle()) {
-        ctx.ui.notify("Wait for this instance to become idle before connecting.", "warning");
-        return;
-      }
-      try {
-        const workers = await endpoint.discover();
-        if (!workers.length) {
-          ctx.ui.notify("No idle, unconnected team instances found. Load this extension in another Pi instance first.", "info");
+  for (const role of ["leader", "worker"] as const) {
+    pi.registerCommand(`team:${role}`, {
+      description: role === "leader" ? "Wait for a team worker" : "Connect to the waiting team leader",
+      handler: async (_args, ctx) => {
+        const endpoint = connection;
+        if (!endpoint) {
+          ctx.ui.notify("Team is unavailable. Reload the extension and try again.", "warning");
           return;
         }
-        const labels = workers.map((worker) => `${worker.name} [${worker.id.slice(0, 8)}] | ${worker.cwd}`);
-        const choice = await ctx.ui.select("Select a worker", labels);
-        if (choice === undefined || connection !== endpoint) return;
-        const worker = workers[labels.indexOf(choice)];
-        if (worker) await endpoint.connect(worker);
-      } catch (error) {
-        ctx.ui.notify(`Could not connect team: ${error instanceof Error ? error.message : String(error)}`, "error");
+        if (endpoint.role) {
+          ctx.ui.notify(`Already connected as ${endpoint.role} to ${endpoint.peer?.name}. Use /team:disconnect before switching roles.`, "info");
+          return;
+        }
+        if (endpoint.waiting) {
+          ctx.ui.notify("Already waiting for a worker. Use /team:disconnect to stop waiting.", "info");
+          return;
+        }
+        try {
+          if (role === "leader") {
+            await endpoint.startLeader();
+            ctx.ui.notify("Waiting for a worker. Run /team:worker in the other instance.", "info");
+          } else {
+            await endpoint.connectWorker();
+          }
+        } catch (error) {
+          ctx.ui.notify(`Could not start team ${role}: ${error instanceof Error ? error.message : String(error)}`, "error");
+        }
+      },
+    });
+  }
+
+  pi.registerCommand("team:disconnect", {
+    description: "Disconnect the team or stop waiting for a worker",
+    handler: async (_args, ctx) => {
+      const endpoint = connection;
+      if (!endpoint) {
+        ctx.ui.notify("Team is unavailable.", "warning");
+        return;
       }
+      const wasWaiting = endpoint.waiting;
+      const wasConnected = !!endpoint.role;
+      await endpoint.close();
+      if (wasWaiting) ctx.ui.notify("Stopped waiting for a worker.", "info");
+      else if (!wasConnected) ctx.ui.notify("Team is not connected or waiting.", "info");
     },
   });
 
