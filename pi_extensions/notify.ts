@@ -50,7 +50,8 @@ function notifyOSC99(title: string, body: string): void {
 
 function notifyWindows(title: string, body: string): void {
 	const { execFile } = require("child_process");
-	execFile("powershell.exe", ["-NoProfile", "-Command", windowsToastScript(title, body)]);
+	// `windowsHide` keeps PowerShell off the current console so it can't rename the terminal tab.
+	execFile("powershell.exe", ["-NoProfile", "-Command", windowsToastScript(title, body)], { windowsHide: true });
 }
 
 function notify(title: string, body: string): void {
