@@ -5,10 +5,11 @@ Skills forked from [mattpocock/skills](https://github.com/mattpocock/skills) (MI
 | Skill | Upstream path | Base commit |
 | --- | --- | --- |
 | [writing-for-agents](./writing-for-agents/SKILL.md) | `skills/productivity/writing-for-agents` | `4ae2317` |
+| [grill-me](./grill-me/SKILL.md) | `skills/productivity/grill-me` and `skills/productivity/grilling` | `d1478fc` |
 
 ## Keeping a fork in sync
 
-Each fork is a verbatim copy of its upstream folder, minus `agents/openai.yaml` (plugin metadata for Codex and Claude Code, unused by pi). Keep it verbatim so a later sync is a plain diff; record any local change in this table's section below, and expect that file to show up in every future diff.
+Keep forks verbatim where possible, minus `agents/openai.yaml` (plugin metadata for Codex and Claude Code, unused by pi). Record any local changes below so a later sync can preserve them.
 
 ```sh
 diff -r <upstream>/skills/productivity/writing-for-agents \
@@ -19,4 +20,4 @@ After updating a fork, refresh its base commit in the table above.
 
 ## Local changes
 
-None.
+- **`grill-me`** keeps the upstream `grill-me` frontmatter and replaces its Skill tool call with the upstream `grilling` body. Compare each part against its own upstream file when syncing. The fact-finding paragraph uses the available tools directly instead of requiring a sub-agent.
