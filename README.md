@@ -9,7 +9,8 @@ Self-used skills for the `pi` coding agent, plus the prompts and extensions buil
 - **[to-pr](./skills/utilities/to-pr/SKILL.md)** — Creates the PR for the current branch with its issue linkage, or audits the linkage of a PR that already exists.
 - **[setup-tickets-repo](./skills/workflow/setup-tickets-repo/SKILL.md)** — Gives a code repo a `.tickets/` worktree of the shared tickets repo.
 - **[manage-tickets](./skills/utilities/manage-tickets/SKILL.md)** — Routes ticket work to `.tickets/README.md`, the rulebook of the shared tickets repo.
-- **[grill-me-matt](./skills/mattpocock/grill-me-matt/SKILL.md)** — Interviews you in rounds to sharpen a plan or design. Run `/skill:grill-me-matt` in Pi.
+- **[grill-me-matt](./skills/mattpocock/grill-me-matt/SKILL.md)** — User-invoked entry point that delegates to `grilling` to sharpen a plan or design.
+- **[grilling](./skills/mattpocock/grilling/SKILL.md)** — Model-invoked interview discipline (design tree, frontier, rounds) that can be triggered directly or invoked by other skills. Forked from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT).
 - **[writing-for-agents](./skills/mattpocock/writing-for-agents/SKILL.md)** — The rules for writing any document an agent reads: skills, `AGENTS.md`, docs, prompts. Forked from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT).
 
 ## Also here
