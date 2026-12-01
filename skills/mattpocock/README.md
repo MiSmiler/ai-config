@@ -5,7 +5,7 @@ Skills forked from [mattpocock/skills](https://github.com/mattpocock/skills) (MI
 | Skill | Upstream path | Base commit |
 | --- | --- | --- |
 | [writing-for-agents](./writing-for-agents/SKILL.md) | `skills/productivity/writing-for-agents` | `4ae2317` |
-| [grill-me](./grill-me/SKILL.md) | `skills/productivity/grill-me` and `skills/productivity/grilling` | `d1478fc` |
+| [grill-me-matt](./grill-me-matt/SKILL.md) | `skills/productivity/grill-me` and `skills/productivity/grilling` | `d1478fc` |
 
 ## Keeping a fork in sync
 
@@ -20,4 +20,4 @@ After updating a fork, refresh its base commit in the table above.
 
 ## Local changes
 
-- **`grill-me`** keeps the upstream `grill-me` frontmatter and replaces its Skill tool call with the upstream `grilling` body. Compare each part against its own upstream file when syncing. The fact-finding paragraph uses the available tools directly instead of requiring a sub-agent.
+- **`grill-me-matt`** renames the upstream `grill-me` skill to `grill-me-matt` (directory and `name` frontmatter), keeps the rest of the upstream `grill-me` frontmatter, and replaces its Skill tool call with the upstream `grilling` body. Compare each part against its own upstream file when syncing. The fact-finding paragraph uses the available tools directly instead of requiring a sub-agent.
