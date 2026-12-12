@@ -27,11 +27,11 @@ Partition `<base>..@` into the smallest set of **atomic** changes:
 Pass `-m "<desc>"` (and explicit `<paths...>` on `split`) on every write command so no editor opens.
 
 1. **Squash / Split**:
-   - Combine: `jj --no-pager squash --from <revset> --into <target> -m "<desc>"`
-   - Split by file: `jj --no-pager split -r <rev> -m "<desc>" <paths...>`
-2. **Abandon empty leftovers**: `jj --no-pager abandon <empty-revs>` for redundant empty intermediate changes.
-3. **Describe**: `jj --no-pager describe -r <rev> -m "<desc>"` for every tidied change still needing its final description.
-4. **Advance bookmark**: `jj --no-pager bookmark set <bookmark> -r <latest-non-empty>` to point at the latest non-empty tidied change.
+   - Combine: `jj squash --from <revset> --into <target> -m "<desc>"`
+   - Split by file: `jj split -r <rev> -m "<desc>" <paths...>`
+2. **Abandon empty leftovers**: `jj abandon <empty-revs>` for redundant empty intermediate changes.
+3. **Describe**: `jj describe -r <rev> -m "<desc>"` for every tidied change still needing its final description.
+4. **Advance bookmark**: `jj bookmark set <bookmark> -r <latest-non-empty>` to point at the latest non-empty tidied change.
 
 Keep changes local; run `jj git push` only when explicitly requested.
 
