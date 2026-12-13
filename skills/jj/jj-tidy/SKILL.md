@@ -32,6 +32,7 @@ Pass `-m "<desc>"` (and explicit `<paths...>` on `split`) on every write command
 2. **Abandon empty leftovers**: `jj abandon <empty-revs>` for redundant empty intermediate changes.
 3. **Describe**: `jj describe -r <rev> -m "<desc>"` for every tidied change still needing its final description.
 4. **Advance bookmark**: `jj bookmark set <bookmark> -r <latest-non-empty>` to point at the latest non-empty tidied change.
+5. **Start fresh working copy**: run `jj new <bookmark>` unless `@` is already an empty child of `<bookmark>`, so subsequent edits land on a fresh change rather than `<bookmark>`.
 
 Keep changes local; run `jj git push` only when explicitly requested.
 
@@ -46,5 +47,6 @@ Verify:
 - The final `--stat` matches every modified file from the original `<base>..@`, with no unintended conflicts.
 - Every tidied change carries its intended description.
 - `<bookmark>` points to the latest non-empty change.
+- `@` is an empty change on top of `<bookmark>`.
 
 Report the final change list: Change IDs, descriptions, and bookmark position.
