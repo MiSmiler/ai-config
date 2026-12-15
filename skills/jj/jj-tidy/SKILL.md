@@ -6,11 +6,11 @@ disable-model-invocation: true
 
 # Tidy `jj` changes
 
-Run `scripts/jj_tidy.py` (relative to this skill directory) to finish linear runs in two calls (`inspect` → `apply`). Pass `--repo <path>` (outside cwd) and `--bookmark <name>` (when user-specified) to **both** `inspect` and `apply`.
+Invoke `jj-tidy` (when on `PATH`; otherwise `python -B <skill-dir>/scripts/jj_tidy.py`) to finish linear runs in two calls (`inspect` → `apply`). Pass `--repo <path>` (outside cwd) and `--bookmark <name>` (when user-specified) to **both** `inspect` and `apply`.
 
 ## 1. Inspect
 
-`python <skill-dir>/scripts/jj_tidy.py inspect [--bookmark <name>] [--repo <path>]`
+`jj-tidy inspect [--bookmark <name>] [--repo <path>]`
 
 - `empty` — stop and report nothing to tidy.
 - `fallback_required` — read [`FALLBACK.md`](FALLBACK.md) for manual inspect/execute/verify, while still following Steps 2 and 4 below.
@@ -26,8 +26,8 @@ Run `scripts/jj_tidy.py` (relative to this skill directory) to finish linear run
 
 ## 3. Apply
 
-- **Single**: `python <skill-dir>/scripts/jj_tidy.py apply --single -m "<desc>"` (use `--desc-file <path>` for multi-line messages).
-- **Multiple**: pass `--plan-file <path>` or `--plan-stdin` with JSON `{"mode":"by-change","groups":[{"changes":["<cid>"],"description":"..."}]}` (when existing change boundaries are clean) or `{"mode":"by-files","groups":[{"files":["path"],"description":"..."}]}` (to regroup across files).
+- **Single**: `jj-tidy apply --single -m "<desc>"` (use `--desc-file <path>` for multi-line messages).
+- **Multiple**: `jj-tidy apply --plan-file <path>` (or `--plan-stdin`) with JSON `{"mode":"by-change","groups":[{"changes":["<cid>"],"description":"..."}]}` (when existing change boundaries are clean) or `{"mode":"by-files","groups":[{"files":["path"],"description":"..."}]}` (to regroup across files).
 - Confirm `status: "ok"` (`verified: true`) before reporting.
 - If `apply` returns `rollback_failed`, stop immediately and report `error`, `restored_op_id`, and `rollback_error`.
 - If `apply` returns `rejected`, unfixable `rolled_back`/`error`, or the approved plan includes mixed-topic files, read [`FALLBACK.md`](FALLBACK.md) and finish manually.
