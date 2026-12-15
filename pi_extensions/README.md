@@ -5,6 +5,36 @@ Source code for self-developed and forked pi coding-agent extensions.
 These files are **not auto-loaded** from this directory. Install each extension
 with one of the methods below.
 
+## Testing personal extensions
+
+Keep automated tests for mistakes that are hard to notice or reproduce by
+hand. A small extension does not need a test suite by default. Prefer testing
+its logic directly and checking dialogs and lifecycle behavior in Pi rather
+than maintaining a mock host.
+
+## Write Guard
+
+`write-guard.ts` asks before a TUI `write` or `edit` targets a file outside the
+working directory. Allow once, grant the displayed folder or nearest Git/jj
+repository for this session, or deny with Esc. Links are checked against their
+resolved targets. If the folder is the repository root, only the repo option
+is shown. Filesystem roots cannot be granted for a session.
+
+`/toggle-write-guard` switches the guard off or on. Starting, resuming, forking
+or reloading a session clears grants and turns the guard back on. This is not
+a sandbox: it does not cover shell commands, other tools or non-TUI modes.
+
+- **Automated** — From `pi_extensions/`, run `node --test tests/write-guard.test.ts`
+  with Node 24 on Windows and macOS. Tests cover path resolution, links and
+  grant boundaries without loading Pi. Platform-specific cases skip elsewhere.
+- **In Pi** — Use disposable sibling repos. Check that allowing once prompts
+  again, a folder grant excludes siblings, and a repo grant excludes the other
+  repo. Verify Esc rejects the edit and `/reload` restores protection and clears grants.
+- **After Pi upgrades** — Compare the paths shown by Write Guard with Pi's
+  actual `write` and `edit` targets, especially for `~/`, file URLs and Windows
+  shell paths. Pi 1.10.0 does not export its resolver, so local tests alone
+  cannot detect changes in Pi's interpretation.
+
 ## Install methods
 
 ### Method 1: Place in the auto-discovery directory

@@ -1,76 +1,108 @@
 /**
- * Requires confirmation before the write and edit tools modify files outside
- * the working directory in TUI mode. Does not inspect shell commands.
- * Toggle with /toggle-write-guard; enabled at each session start.
+ * Ask before TUI write/edit calls leave the working directory or a session grant.
+ * This is a guard against mistakes, not a sandbox. Shell commands are unaffected.
  */
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-/** Same resolution rules pi itself applies to tool paths: `~` expansion and a leading `@`. */
-function resolveTarget(rawPath: string, cwd: string): string {
-  const withoutAtPrefix = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
-  const expanded = withoutAtPrefix.startsWith("~")
-    ? resolve(homedir(), withoutAtPrefix.slice(1))
-    : withoutAtPrefix;
-  return resolve(cwd, expanded);
+// Pi's write/edit path resolver is not exported by the extension API.
+export function resolveTarget(raw: string, cwd: string): string {
+  let path = raw.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ").replace(/^@/, "");
+  if (process.platform === "win32" && !path.includes("\\")) {
+    const drive = path.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
+    if (drive) path = `${drive[1].toUpperCase()}:/${drive[2] ?? ""}`;
+  }
+  if (path === "~") return homedir();
+  if (path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\"))) {
+    path = join(homedir(), path.slice(2));
+  }
+  if (path.startsWith("file://")) path = fileURLToPath(path);
+  return isAbsolute(path) ? resolve(path) : resolve(cwd, path);
 }
 
-function isOutsideCwd(cwd: string, target: string): boolean {
-  const fromCwd = relative(cwd, target);
-  const climbsOut = fromCwd.startsWith("..");
-  const onAnotherRoot = isAbsolute(fromCwd);
-  return climbsOut || onAnotherRoot;
+export function canonicalTarget(path: string): string {
+  // A write can create several missing directories. Stop at the first existing
+  // entry, even a dangling link: realpath must fail rather than trust its parent.
+  let existing = path;
+  const missing: string[] = [];
+  while (!lstatSync(existing, { throwIfNoEntry: false })) {
+    const parent = dirname(existing);
+    if (parent === existing) throw new Error(`Cannot resolve root: ${existing}`);
+    missing.unshift(basename(existing));
+    existing = parent;
+  }
+  return join(realpathSync.native(existing), ...missing);
 }
 
-/** Only write and edit touch files; every other tool gets undefined. */
-function filePathOf(event: { toolName: string; input: unknown }): string | undefined {
-  const touchesFile = event.toolName === "write" || event.toolName === "edit";
-  if (!touchesFile) return undefined;
+export function contains(root: string, target: string): boolean {
+  const path = relative(root, target);
+  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+}
 
-  const input = event.input as { path?: string };
-  return input.path;
+function findRepo(folder: string): string | undefined {
+  for (let dir = folder; dirname(dir) !== dir; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".jj")) || existsSync(join(dir, ".git"))) return dir;
+  }
+}
+
+export function sessionChoices(target: string): Map<string, string> {
+  const folder = dirname(target);
+  const repo = findRepo(folder);
+  const choices = new Map<string, string>();
+  // Never offer a whole drive or filesystem as a session grant.
+  if (folder !== repo && folder !== dirname(folder)) {
+    choices.set(`Allow folder for session: ${folder}`, folder);
+  }
+  if (repo) choices.set(`Allow repo for session: ${repo}`, repo);
+  return choices;
 }
 
 export default function (pi: ExtensionAPI) {
   let guardEnabled = true;
+  const allowedDirs = new Set<string>();
 
-  pi.on("session_start", async () => {
+  pi.on("session_start", () => {
     guardEnabled = true;
+    allowedDirs.clear();
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    if (!guardEnabled) return;
-    if (ctx.mode !== "tui") return;
+    if (!guardEnabled || ctx.mode !== "tui") return;
+    if (event.toolName !== "write" && event.toolName !== "edit") return;
+    const raw = event.input.path;
+    if (typeof raw !== "string") return { block: true, reason: "Missing file path" };
 
-    const rawPath = filePathOf(event);
-    if (rawPath === undefined) return;
+    let target: string;
+    try {
+      target = canonicalTarget(resolveTarget(raw, ctx.cwd));
+      if (contains(realpathSync.native(ctx.cwd), target)) return;
+      for (const root of allowedDirs) {
+        if (contains(root, target)) return;
+      }
+    } catch (error) {
+      return { block: true, reason: `Write Guard could not verify the file path: ${error}` };
+    }
 
-    const target = resolveTarget(rawPath, ctx.cwd);
-    if (!isOutsideCwd(ctx.cwd, target)) return;
-
-    const ok = await ctx.ui.confirm(
-      "Write Guard — outside working directory",
-      `Allow ${event.toolName} outside the working directory?\n` +
-        `  file: ${target}\n` +
-        `  cwd:  ${ctx.cwd}`,
+    const choices = sessionChoices(target);
+    const choice = await ctx.ui.select(
+      `Write Guard: ${event.toolName} outside workspace\nFile: ${target}\nCWD: ${ctx.cwd}`,
+      ["Allow once", ...choices.keys(), "Deny"],
+      { signal: ctx.signal, blockedKind: "permission" },
     );
-    if (ok) return;
-
-    ctx.ui.notify("Blocked: file is outside the working directory", "warning");
-    return { block: true, reason: "Rejected by user" };
+    if (choice === "Allow once") return;
+    const root = choice && choices.get(choice);
+    if (!root) return { block: true, reason: "Write Guard: rejected by user" };
+    allowedDirs.add(root);
   });
-
-  function toggle(ctx: Pick<ExtensionContext, "ui">) {
-    guardEnabled = !guardEnabled;
-    ctx.ui.notify(
-      `Write guard ${guardEnabled ? "enabled" : "disabled"}`,
-      "info",
-    );
-  }
 
   pi.registerCommand("toggle-write-guard", {
     description: "Toggle write guard on/off",
-    handler: async (_args, ctx) => toggle(ctx),
+    handler: async (_args, ctx) => {
+      guardEnabled = !guardEnabled;
+      ctx.ui.notify(`Write guard ${guardEnabled ? "enabled" : "disabled"}`, "info");
+    },
   });
 }
