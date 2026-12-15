@@ -6,34 +6,46 @@ disable-model-invocation: true
 
 # Tidy `jj` changes
 
-Invoke `jj-tidy` (when on `PATH`; otherwise `python -B <skill-dir>/scripts/jj_tidy.py`) to finish linear runs in two calls (`inspect` → `apply`). Pass `--repo <path>` (outside cwd) and `--bookmark <name>` (when user-specified) to **both** `inspect` and `apply`.
+Aim for **two shell calls**: batch inspection, then batch writes and verification. Chain commands with `&&`, never parallelize writes, and start another call only when the next command depends on output. Target the same repo throughout (`-R <path>` on every `jj` command outside it).
 
 ## 1. Inspect
 
-`jj-tidy inspect [--bookmark <name>] [--repo <path>]`
+```sh
+jj --no-pager log -r 'ancestors(@, 15)' -T 'if(current_working_copy || local_bookmarks, commit_id ++ "\n") ++ builtin_log_compact' &&
+jj --no-pager log -r 'heads(ancestors(@) & bookmarks())+::@' --git
+```
 
-- `empty` — stop and report nothing to tidy.
-- `fallback_required` — read [`FALLBACK.md`](FALLBACK.md) for manual inspect/execute/verify, while still following Steps 2 and 4 below.
-- `single_linear` / `multi_linear` — proceed to Step 2. Inspect individual `truncated_files` via `jj diff` only when needed to describe them accurately.
+- Use the nearest local ancestor bookmark, or replace `heads(ancestors(@) & bookmarks())` with the user-specified bookmark. If the target is missing, ambiguous, at `@`, or not an ancestor, ask before proceeding.
+- Record the full commit IDs of the bookmark (`<base>`) and `@` (`<tip>`). Extend the history if needed. Inspect `<base>..@`, ignoring a trailing empty `@`. If nothing non-empty remains, stop and report.
+- Account for every modified file. For large patches, use `--stat` instead of `--git`, then inspect relevant changes or files with `jj --no-pager diff -r <rev> [paths...]`.
 
 ## 2. Plan
 
-- Account for every file in `all_modified_files`; use `--single` only when all changes serve one atomic purpose.
-- **Existing descriptions**: reuse when consistent with the diff; update when stale or combined.
-- **Style**: match `style_samples` language and format; otherwise default to English Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`).
-- **Single atomic change**: proceed directly to Step 3.
-- **Multiple atomic changes** (or mixed-topic files): list each planned change (scope, files/changes, proposed description), flag mixed-topic files for manual splitting, and end your turn to wait for user approval.
+- Preserve useful change boundaries and accurate descriptions. Combine edits serving one purpose; separate unrelated work. Match recent descriptions in language and format, defaulting to English Conventional Commits.
+- **One atomic result on a clean linear stack**: proceed directly.
+- **Multiple results, mixed-topic files, merges, conflicts, or intervening bookmarks**: list the proposed groups, files, descriptions and risks. Flag files needing manual splitting. End the turn and wait for approval before writing.
 
-## 3. Apply
+## 3. Execute
 
-- **Single**: `jj-tidy apply --single -m "<desc>"` (use `--desc-file <path>` for multi-line messages).
-- **Multiple**: `jj-tidy apply --plan-file <path>` (or `--plan-stdin`) with JSON `{"mode":"by-change","groups":[{"changes":["<cid>"],"description":"..."}]}` (when existing change boundaries are clean) or `{"mode":"by-files","groups":[{"files":["path"],"description":"..."}]}` (to regroup across files).
-- Confirm `status: "ok"` (`verified: true`) before reporting.
-- If `apply` returns `rollback_failed`, stop immediately and report `error`, `restored_op_id`, and `rollback_error`.
-- If `apply` returns `rejected`, unfixable `rolled_back`/`error`, or the approved plan includes mixed-topic files, read [`FALLBACK.md`](FALLBACK.md) and finish manually.
+Start **every write batch** by checking the inspected tip and bookmark. On mismatch, re-inspect and reconsider the plan. For a single undescribed non-empty `@` directly above the bookmark, with no regrouping:
 
-## 4. Report
+```sh
+test "$(jj --no-pager log --no-graph -r '@ | <bookmark>' -T 'commit_id ++ ":"')" = '<tip>:<base>:' &&
+jj commit -m "<desc>" &&
+jj bookmark set <bookmark> -r @-
+```
 
-Keep changes local; run `jj git push` only when requested. Report the final Change IDs, descriptions, and bookmark position.
+For other stacks, keep the guard and replace the two writes below it. Use stable Change IDs:
 
-Append a brief `jj_tidy.py` feedback note only when the run leaves the 2-call path or hits script friction (extra `jj` calls, missing/noisy output, `apply` errors).
+1. Regroup only as needed: `jj squash --from <revset> --into <target> -m "<desc>"` or `jj split -r <rev> -m "<desc>" -- <paths...>`. Abandon only redundant empty changes.
+2. Fill missing or stale descriptions with `jj describe -r <rev> -m "<desc>"`.
+3. Run `jj bookmark set <bookmark> -r <last-tidied-change>`, then `jj new <bookmark>` unless `@` is already its empty child.
+
+## 4. Verify and report
+
+Append verification to the write batch:
+
+- `jj --no-pager log -r '<base>::@'` — check descriptions, no conflicts, bookmark on the last tidied change, and an empty `@` directly above it.
+- After squash, split, or abandon, `jj --no-pager diff --from <tip> --to <bookmark> --summary` must produce no output.
+
+On failure, stop and report what changed. Otherwise report final Change IDs, descriptions, and bookmark position. Push only when explicitly requested.
