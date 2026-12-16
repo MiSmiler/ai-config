@@ -1,9 +1,9 @@
 /**
- * Ask before TUI write/edit calls leave the working directory or a session grant.
+ * Ask before TUI write/edit calls outside the workspace, system temp or session grants.
  * This is a guard against mistakes, not a sandbox. Shell commands are unaffected.
  */
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -42,6 +42,18 @@ export function contains(root: string, target: string): boolean {
   return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
 }
 
+export function isSystemTempTarget(target: string): boolean {
+  const temp = tmpdir();
+  if (!isAbsolute(temp)) return false;
+  try {
+    const root = realpathSync.native(temp);
+    return root !== dirname(root) && contains(root, target);
+  } catch {
+    // An unavailable temp directory must not block unrelated writes.
+    return false;
+  }
+}
+
 function findRepo(folder: string): string | undefined {
   for (let dir = folder; dirname(dir) !== dir; dir = dirname(dir)) {
     if (existsSync(join(dir, ".jj")) || existsSync(join(dir, ".git"))) return dir;
@@ -78,7 +90,7 @@ export default function (pi: ExtensionAPI) {
     let target: string;
     try {
       target = canonicalTarget(resolveTarget(raw, ctx.cwd));
-      if (contains(realpathSync.native(ctx.cwd), target)) return;
+      if (contains(realpathSync.native(ctx.cwd), target) || isSystemTempTarget(target)) return;
       for (const root of allowedDirs) {
         if (contains(root, target)) return;
       }

@@ -15,7 +15,8 @@ than maintaining a mock host.
 ## Write Guard
 
 `write-guard.ts` asks before a TUI `write` or `edit` targets a file outside the
-working directory. Allow once, grant the displayed folder or nearest Git/jj
+working directory and the system temporary directory (`os.tmpdir()`).
+Allow once, grant the displayed folder or nearest Git/jj
 repository for this session, or deny with Esc. Links are checked against their
 resolved targets. If the folder is the repository root, only the repo option
 is shown. Filesystem roots cannot be granted for a session.
@@ -27,7 +28,7 @@ a sandbox: it does not cover shell commands, other tools or non-TUI modes.
 - **Automated** — From `pi_extensions/`, run `node --test tests/write-guard.test.ts`
   with Node 24 on Windows and macOS. Tests cover path resolution, links and
   grant boundaries without loading Pi. Platform-specific cases skip elsewhere.
-- **In Pi** — Use disposable sibling repos. Check that allowing once prompts
+- **In Pi** — Use disposable sibling repos outside the workspace and system temp. Check that allowing once prompts
   again, a folder grant excludes siblings, and a repo grant excludes the other
   repo. Verify Esc rejects the edit and `/reload` restores protection and clears grants.
 - **After Pi upgrades** — Compare the paths shown by Write Guard with Pi's

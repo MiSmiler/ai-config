@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { canonicalTarget, contains, resolveTarget, sessionChoices } from "../write-guard.ts";
+import { canonicalTarget, contains, isSystemTempTarget, resolveTarget, sessionChoices } from "../write-guard.ts";
 
 function tempDir(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "write-guard-"));
@@ -25,6 +25,14 @@ test("Windows shell paths preserve the target drive", { skip: process.platform !
     assert.equal(file, "D:\\repo\\file");
     assert.ok(!contains("C:/repo", file));
   }
+});
+
+test("system temp allows new files but not links outside it", t => {
+  const base = tempDir(t);
+  assert.ok(isSystemTempTarget(canonicalTarget(join(base, "new", "file"))));
+  const link = join(base, "link");
+  symlinkSync(parse(base).root, link, process.platform === "win32" ? "junction" : "dir");
+  assert.ok(!isSystemTempTarget(canonicalTarget(join(link, "write-guard-probe"))));
 });
 
 test("grants follow directory boundaries, not name prefixes", () => {
