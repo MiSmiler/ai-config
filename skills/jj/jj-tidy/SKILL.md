@@ -1,10 +1,11 @@
 ---
 name: jj-tidy
-description: Tidy pending jj changes into atomic history and advance the target bookmark.
-disable-model-invocation: true
+description: Use when the user asks to clean up or optimize jj history. Group changes into atomic commits and advance the target bookmark.
 ---
 
 # Tidy `jj` changes
+
+If the target repo or intent to rewrite history is unclear, ask before writing. For review or commit-message requests, return advice or text only.
 
 Aim for **two shell calls**: batch inspection, then batch writes and verification. Chain commands with `&&`, never parallelize writes, and start another call only when the next command depends on output. Target the same repo throughout (`-R <path>` on every `jj` command outside it).
 
