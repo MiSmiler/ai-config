@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { canonicalTarget, contains, isSystemTempTarget, resolveTarget, sessionChoices } from "../write-guard.ts";
+import { canonicalTarget, contains, isSystemTempTarget, loadAllowedDirs, resolveTarget, sessionChoices } from "../write-guard.ts";
 
 function tempDir(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "write-guard-"));
@@ -33,6 +33,34 @@ test("system temp allows new files but not links outside it", t => {
   const link = join(base, "link");
   symlinkSync(parse(base).root, link, process.platform === "win32" ? "junction" : "dir");
   assert.ok(!isSystemTempTarget(canonicalTarget(join(link, "write-guard-probe"))));
+});
+
+test("project grants resolve from cwd and deduplicate real directories", t => {
+  const base = tempDir(t);
+  const cwd = join(base, "workspace");
+  const repo = join(base, "repo");
+  mkdirSync(join(cwd, ".pi"), { recursive: true });
+  mkdirSync(repo);
+  symlinkSync(repo, join(cwd, "alias"), process.platform === "win32" ? "junction" : "dir");
+  const allowedDirs = ["../repo", "alias", repo, "missing", ".pi/write-guard.json", parse(base).root];
+  writeFileSync(join(cwd, ".pi", "write-guard.json"), JSON.stringify({ allowedDirs }));
+  const warnings: string[] = [];
+  assert.deepEqual([...loadAllowedDirs(cwd, message => warnings.push(message))], [repo]);
+  assert.equal(warnings.length, 3);
+});
+
+test("missing config is silent and malformed config grants nothing", t => {
+  const cwd = tempDir(t);
+  const warnings: string[] = [];
+  const load = () => loadAllowedDirs(cwd, message => warnings.push(message));
+  assert.equal(load().size, 0);
+  assert.equal(warnings.length, 0);
+  mkdirSync(join(cwd, ".pi"));
+  for (const text of ["{", "null", "{}", '{"allowedDirs":["..",42]}', '{"allowedDirs":[" "]}']) {
+    writeFileSync(join(cwd, ".pi", "write-guard.json"), text);
+    assert.equal(load().size, 0);
+    assert.equal(warnings.pop()?.includes("write-guard.json"), true);
+  }
 });
 
 test("grants follow directory boundaries, not name prefixes", () => {

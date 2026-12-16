@@ -1,8 +1,8 @@
 /**
- * Ask before TUI write/edit calls outside the workspace, system temp or session grants.
+ * Ask before TUI write/edit calls outside the workspace, system temp or granted directories.
  * This is a guard against mistakes, not a sandbox. Shell commands are unaffected.
  */
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,6 +54,34 @@ export function isSystemTempTarget(target: string): boolean {
   }
 }
 
+export function loadAllowedDirs(cwd: string, warn: (message: string) => void): Set<string> {
+  const file = join(cwd, ".pi", "write-guard.json");
+  const roots = new Set<string>();
+  let dirs: unknown;
+  try {
+    dirs = JSON.parse(readFileSync(file, "utf8"))?.allowedDirs;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") warn(`${file}: ${error}`);
+    return roots;
+  }
+  if (!Array.isArray(dirs) || !dirs.every(dir => typeof dir === "string" && dir.trim())) {
+    warn(`${file}: expected allowedDirs to be an array of non-empty strings`);
+    return roots;
+  }
+
+  for (const dir of dirs) {
+    try {
+      const root = realpathSync.native(resolveTarget(dir, cwd));
+      if (root === dirname(root)) throw new Error("Cannot grant a filesystem root");
+      if (!statSync(root).isDirectory()) throw new Error("Not a directory");
+      roots.add(root);
+    } catch (error) {
+      warn(`${file}: skipping ${dir}: ${error}`);
+    }
+  }
+  return roots;
+}
+
 function findRepo(folder: string): string | undefined {
   for (let dir = folder; dirname(dir) !== dir; dir = dirname(dir)) {
     if (existsSync(join(dir, ".jj")) || existsSync(join(dir, ".git"))) return dir;
@@ -74,11 +102,13 @@ export function sessionChoices(target: string): Map<string, string> {
 
 export default function (pi: ExtensionAPI) {
   let guardEnabled = true;
-  const allowedDirs = new Set<string>();
+  let allowedDirs = new Set<string>();
 
-  pi.on("session_start", () => {
+  pi.on("session_start", (_event, ctx) => {
     guardEnabled = true;
     allowedDirs.clear();
+    if (ctx.mode !== "tui" || !ctx.isProjectTrusted()) return;
+    allowedDirs = loadAllowedDirs(ctx.cwd, message => ctx.ui.notify(message, "warning"));
   });
 
   pi.on("tool_call", async (event, ctx) => {

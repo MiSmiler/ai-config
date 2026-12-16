@@ -21,16 +21,34 @@ repository for this session, or deny with Esc. Links are checked against their
 resolved targets. If the folder is the repository root, only the repo option
 is shown. Filesystem roots cannot be granted for a session.
 
+In a trusted project, grant persistent access to directories and their descendants
+by creating `.pi/write-guard.json` in Pi's working directory:
+
+```json
+{
+  "allowedDirs": ["../shared-tools"]
+}
+```
+
+Relative paths start at the working directory, not `.pi/`. Absolute paths and
+`~/` also work. No parent configs are searched. Invalid JSON or a malformed
+`allowedDirs` array disables all configured grants. Missing directories, files
+and filesystem roots are skipped with a warning. Untrusted projects cannot
+load grants from this file.
+
 `/toggle-write-guard` switches the guard off or on. Starting, resuming, forking
-or reloading a session clears grants and turns the guard back on. This is not
-a sandbox: it does not cover shell commands, other tools or non-TUI modes.
+or reloading a session clears manual grants, turns the guard back on and reads
+the configuration again. Use `/reload` after editing the file. Manual grants
+are never written back. This is not a sandbox: it does not cover shell commands,
+other tools or non-TUI modes.
 
 - **Automated** — From `pi_extensions/`, run `node --test tests/write-guard.test.ts`
   with Node 24 on Windows and macOS. Tests cover path resolution, links and
   grant boundaries without loading Pi. Platform-specific cases skip elsewhere.
 - **In Pi** — Use disposable sibling repos outside the workspace and system temp. Check that allowing once prompts
   again, a folder grant excludes siblings, and a repo grant excludes the other
-  repo. Verify Esc rejects the edit and `/reload` restores protection and clears grants.
+  repo. Verify Esc rejects the edit and `/reload` restores protection and clears
+  manual grants while keeping configured directories accessible.
 - **After Pi upgrades** — Compare the paths shown by Write Guard with Pi's
   actual `write` and `edit` targets, especially for `~/`, file URLs and Windows
   shell paths. Pi 1.10.0 does not export its resolver, so local tests alone
