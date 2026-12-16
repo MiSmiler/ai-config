@@ -117,13 +117,13 @@ def delivery(lines, conversation=None, denied=False):
 
 
 def ask(task, conversation=None):
-    command = ["agy", "--mode", "plan", "--print-timeout", "180s",
+    command = ["agy", "--mode", "plan",
                "--output-format", "stream-json", "--json-schema", json.dumps(SCHEMA)]
     if conversation:
         command.extend(["--conversation", str(conversation)])
     command.extend(["-p", INSTRUCTIONS + task])
     # Never inherit the caller's streams: even failures may contain private events.
-    run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=195)
+    run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=15 * 60)
     if b"print timeout" in run.stderr.lower():
         raise DeliveryError("agy timed out.")
     denied = re.search(rb"denied|not approved|requires approval|permission required", run.stderr, re.I)

@@ -15,7 +15,7 @@ Handle simple questions directly unless the user asks for agy. Delegate only rea
 
 ## Ask once
 
-Run from the current working directory. Replace `<skill-dir>` with the absolute directory containing this file. Use `python` (or `python3`) and `agy` from PATH. Allow at least 210 seconds for the command.
+Run from the current working directory. Replace `<skill-dir>` with the absolute directory containing this file. Use `python` (or `python3`) and `agy` from PATH. Let the script enforce its 15-minute timeout. Omit the shell timeout or, if required, allow at least 960 seconds.
 
 ```bash
 python "<skill-dir>/scripts/ask_agy.py" -- 'Question'

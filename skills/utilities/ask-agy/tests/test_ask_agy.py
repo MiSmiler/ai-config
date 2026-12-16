@@ -45,6 +45,11 @@ class DeliveryTests(unittest.TestCase):
     def test_only_structured_answer(self):
         self.assertEqual(self.invoke("-r", self.cid), (0, f"Conversation: {self.cid}\nCoverage: complete\n\nFirst\nSecond\n"))
 
+    def test_only_python_limits_runtime(self):
+        self.invoke()
+        self.assertNotIn("--print-timeout", self.command)
+        self.assertEqual(self.options["timeout"], 900)
+
     def test_explicit_resume_only(self):
         self.invoke()
         self.assertNotIn("--conversation", self.command)
