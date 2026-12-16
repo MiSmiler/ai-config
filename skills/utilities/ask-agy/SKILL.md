@@ -10,7 +10,7 @@ Handle simple questions directly unless the user asks for agy. Delegate only rea
 ## Prepare the question
 
 - Keep the user's language, intent, constraints, and any named agy skill or tool. Let agy choose how to investigate.
-- Resolve references such as “the code we just wrote” into an absolute project path, scope, and original requirements. For independent review, omit your conclusions and let agy inspect the changes itself.
+- Resolve references such as “the code we just wrote” into an absolute project path, scope, and original requirements. For independent review, omit your conclusions. When the scope is just named source files, request a static review with `read_file` and no shell commands: a denied command can end the turn without an answer. If the task requires a diff or execution, preserve that requirement and report any gaps.
 - Send only the necessary context. Omit secrets, unrelated conversation history, and bulk logs or diffs.
 
 ## Ask once
