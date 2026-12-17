@@ -10,9 +10,22 @@ class DeliveryError(Exception):
     pass
 
 
-def compact(value):
+# Hide the remainder after a credential marker, including quoted or multi-word values.
+CREDENTIAL = re.compile(
+    r'''\b(?:\w+_)?(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|bearer)["']?\s*[:=]'''
+    r'|--(?:[\w-]*-)?(?:password|secret|token|api-key|auth|user)(?:\s+|=)'
+    r'|\bbearer\s+(?!token\b)|(?<!\S)-u\s+', re.I
+)
+
+
+def compact(value, limit=120):
     text = ' '.join(value.split())
-    return text if len(text) <= 120 else text[:117] + '...'
+    text = re.sub(r'(?i)(://)[^/\s@]+@', r'\1[redacted]@', text)
+    text = re.sub(r'(?i)(https?://[^\s?#]+)[?#]\S*', r'\1', text)
+    match = CREDENTIAL.search(text)
+    if match:
+        text = text[:match.end()] + '[redacted]'
+    return text if len(text) <= limit else text[:limit - 3] + '...'
 
 
 def file_target(params):
@@ -20,10 +33,11 @@ def file_target(params):
     parts = path.parts
     if path.name.lower() == 'skill.md' and path.parent.name:
         return 'Skills', compact(path.parent.name)
-    if path.is_relative_to(Path.cwd()):
+    if path.is_relative_to(Path.cwd()) and '..' not in parts:
         path = path.relative_to(Path.cwd())
-    elif path.is_absolute() or '..' in parts:
-        path = Path(path.name)
+    elif path.anchor or '..' in parts:
+        tail = [part for part in parts if part not in (path.anchor, '..')]
+        path = Path('...', *tail[-3:])
     label = compact(path.as_posix())
     start, end = params.get('StartLine'), params.get('EndLine')
     if type(start) is int or type(end) is int:
@@ -31,32 +45,22 @@ def file_target(params):
     return 'Files', label
 
 
-def command_label(command):
-    # Preserve common read-only command names, not scripts, paths or argument values.
-    words = command.split()
-    if not words or words[0] not in {'jj', 'git', 'python', 'python3', 'agy', 'rg', 'ls', 'echo', 'npm', 'cargo'}:
-        return '[hidden]'
-    label = words[0]
-    for word in words[1:]:
-        if word not in {'--version', '--help', '--no-pager', 'diff', 'status', 'show', 'log', '--summary', '-m', 'unittest', 'pytest', 'test'}:
-            return label + ' ...'
-        label += ' ' + word
-    return compact(label)
-
-
 def target(name, params):
     if name == 'read_file':
         return file_target(params)
     if name == 'run_command':
-        return 'Commands', command_label(params.get('CommandLine', ''))
+        return 'Commands', compact(params.get('CommandLine') or '') or 'unknown'
     if name == 'search_web':
-        query = params.get('query', '')
-        if re.search(r'://|@|[\\/]|[=]|password|secret|token|api[_ -]?key|bearer|[\w-]{32}', query, re.I):
-            return 'Web searches', '[hidden]'
-        return 'Web searches', compact(query) or 'unknown'
+        return 'Web searches', compact(params.get('query') or '') or 'unknown'
     if name == 'read_url_content':
         url = params.get('Url') or params.get('URL') or params.get('url') or ''
-        return 'Web pages', compact(urlsplit(url).hostname or 'unknown')
+        try:
+            page = urlsplit(url)
+            if page.hostname:
+                return 'Web pages', compact(page.hostname + page.path)
+        except ValueError:
+            pass
+        return 'Web pages', 'unknown'
     return 'Other tools', name if re.fullmatch(r'[\w-]{1,64}', name) else 'unknown'
 
 

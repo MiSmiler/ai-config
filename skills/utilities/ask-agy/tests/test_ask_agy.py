@@ -44,7 +44,6 @@ class DeliveryTests(unittest.TestCase):
             self.options = launch.call_args.kwargs
         output = stdout.buffer.getvalue().decode() + stderr.getvalue()
         self.assertNotIn('PRIVATE', output)
-        self.assertNotIn('Coverage:', output)
         if status:
             self.assertNotIn('First', output)
         return status, output
@@ -89,26 +88,42 @@ class DeliveryTests(unittest.TestCase):
             tool(4, 'read_file', parameters=params),
             tool(5, 'read_file', parameters={'Path': '/PRIVATE/guide/SKILL.md'}),
             tool(6, 'search_web', parameters={'query': 'Python pathlib'}),
-            tool(7, 'read_url_content', parameters={'Url': 'https://example.org/PRIVATE?a=PRIVATE'}),
+            tool(7, 'read_url_content', parameters={'Url': 'https://user:PRIVATE@example.org/docs/cli?a=PRIVATE#PRIVATE'}),
             tool(8, 'grep_search', parameters={'pattern': 'PRIVATE'}),
         ]
         status, output = self.invoke()
         self.assertEqual(status, 0)
         for expected in ['Files: src/parser.py:10-20 x2', 'Skills: guide', 'Web searches: Python pathlib',
-                         'Web pages: example.org', 'Other tools: grep_search']:
+                         'Web pages: example.org/docs/cli', 'Other tools: grep_search']:
+            self.assertIn(expected, output)
+
+    def test_useful_targets_and_credential_filtering(self):
+        queries = ['HTTP/2 @types/node OAuth token refresh', 'site:example.org/docs display=grid', 'a' * 40]
+        commands = ['python -B -m unittest', 'Get-Content README.md', 'jj --no-pager -R D:/repo diff']
+        paths = [str(Path.cwd().parent / repo / 'src' / 'README.md') for repo in ['one', 'two']]
+        calls = [('read_file', {'Path': path}) for path in paths]
+        calls += [('search_web', {'query': query}) for query in queries]
+        calls += [('run_command', {'CommandLine': cmd}) for cmd in commands + [
+            'curl --token "PRIVATE value"', 'curl -H "Authorization: Bearer PRIVATE"',
+            'curl https://user:PRIVATE@example.org/docs?key=PRIVATE', 'API_KEY=PRIVATE python app.py']]
+        self.events[1:1] = [tool(i, name, parameters=params) for i, (name, params) in enumerate(calls, 2)]
+        status, output = self.invoke()
+        self.assertEqual(status, 0)
+        for expected in queries + commands + ['.../one/src/README.md', '.../two/src/README.md', '[redacted]']:
             self.assertIn(expected, output)
 
     def test_issues_do_not_replace_final_answer(self):
         self.events[1:1] = [
-            tool(2, 'run_command', parameters={'CommandLine': 'git diff PRIVATE'},
+            tool(2, 'run_command', parameters={'CommandLine': 'git diff src/main.py'},
                  output='PRIVATE\nCommand exited with code 1.'),
             tool(3, 'read_file', 'ERROR', error={'message': 'PRIVATE'}),
             tool(4, 'search_web', 'ACTIVE', parameters={'query': 'token=PRIVATE'}),
             tool(5, 'run_command', output="The tool's output was truncated PRIVATE"),
         ]
-        status, output = self.invoke(stderr=b'PRIVATE permission denied')
+        self.result['denied_actions'] = ['PRIVATE']
+        status, output = self.invoke()
         self.assertEqual(status, 0)
-        for expected in ['git diff ... [exit 1]', '[failed]', '[unfinished]', '[output truncated]',
+        for expected in ['git diff src/main.py [exit 1]', '[failed]', '[unfinished]', '[output truncated]',
                          'Permission denial', 'First']:
             self.assertIn(expected, output)
 
@@ -130,9 +145,30 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('Invalid agy tool update', self.invoke()[1])
 
     def test_oversized_reply(self):
-        for answer in ['PRIVATE' * 10000, 'PRIVATE\n' * 2100]:
-            self.events[2] = step(100, 'agent_response', text_delta=answer)
-            self.assertEqual(self.invoke()[0], 1)
+        self.events.insert(1, tool(2, 'read_file', parameters={'Path': 'report.md'}))
+        for answer in ['\u4e2d' * 20000, 'line\n' * 2100]:
+            self.events[3] = step(100, 'agent_response', text_delta=answer + 'PRIVATE')
+            status, output = self.invoke()
+            self.assertEqual(status, 0)
+            for expected in [self.cid, 'Files: report.md', 'First', 'Answer truncated']:
+                self.assertIn(expected, output)
+            self.assertLessEqual(len(output.encode()), 48 * 1024 + 1)
+            self.assertLessEqual(len(output.splitlines()), 1900)
+
+    def test_stderr_is_only_a_hint(self):
+        for warning in [b'Access is denied', b'permission denied']:
+            self.assertNotIn('Permission denial', self.invoke(stderr=warning)[1])
+        self.events[1:-1] = [tool(2, 'run_command', 'ERROR')]
+        self.assertIn('permission denial', self.invoke(stderr=b'permission auto-denied')[1])
+
+    def test_error_details(self):
+        stderr = b'PRIVATE log\nError: Unknown model token=PRIVATE\nPRIVATE log'
+        self.assertIn('Unknown model', self.invoke(code=2, stderr=stderr)[1])
+        self.result.update(status='ERROR', error={'message': 'Quota exhausted'})
+        self.assertIn('Quota exhausted', self.invoke()[1])
+        self.assertIn('Quota exhausted', self.invoke(code=1, stderr=b'Error: PRIVATE')[1])
+        self.events.insert(0, {'event': 'error', 'error': {'message': 'Model unavailable'}})
+        self.assertIn('Model unavailable', self.invoke()[1])
 
     def test_process_failure(self):
         self.assertEqual(self.invoke(code=1)[0], 1)

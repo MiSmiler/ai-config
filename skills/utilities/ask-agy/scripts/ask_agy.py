@@ -7,12 +7,34 @@ import subprocess
 import sys
 from uuid import UUID
 
-from activity import Activity, DeliveryError
+from activity import Activity, DeliveryError, compact
 
 
 INSTRUCTIONS = (
     "Work read-only. Do not modify files or delegate to other agents. Answer in the language of the question.\n\n"
 )
+
+
+def failure(reason, detail=None):
+    if isinstance(detail, dict):
+        detail = detail.get("message")
+    if isinstance(detail, str) and detail.strip():
+        reason += " " + compact(detail, 300)
+    return DeliveryError(reason)
+
+
+def format_reply(cid, summary, answer):
+    header = f"Conversation: {cid}\n{summary}\nAnswer:\n"
+    text = header + answer
+    encoded = text.encode("utf-8")
+    if len(encoded) <= 48 * 1024 and len(text.splitlines()) <= 1900:
+        return text
+
+    # Reserve space for the notice before clipping at a UTF-8 character boundary.
+    notice = "\n[Answer truncated. Use the conversation ID to ask for the rest.]"
+    budget = 48 * 1024 - len(notice.encode("utf-8"))
+    prefix = encoded[:budget].decode("utf-8", errors="ignore")
+    return "".join(prefix.splitlines(keepends=True)[:1899]).rstrip() + notice
 
 
 def read_result(lines):
@@ -32,7 +54,7 @@ def read_result(lines):
             raise DeliveryError("Unexpected agy event stream.")
         kind = event.get("event")
         if kind == "error":
-            raise DeliveryError("agy reported an error event.")
+            raise failure("agy reported an error.", event.get("error") or event.get("message"))
         if kind == "result":
             result = event.get("result")
             if not isinstance(result, dict):
@@ -67,13 +89,13 @@ def read_result(lines):
 
 def delivery(lines, conversation=None, denied=False):
     result, activity, answer = read_result(lines)
-    denied = denied or bool(result and result.get("denied_actions"))
-    if denied and (not result or result.get("status") != "SUCCESS"):
-        raise DeliveryError("agy reported a permission denial and returned no usable answer.")
     if result is None:
         raise DeliveryError("Missing agy result.")
+    # A shell startup warning on stderr need not mean an agy tool was denied.
+    denied = bool(result.get("denied_actions")) or (denied and not answer.strip())
     if result.get("status") != "SUCCESS":
-        raise DeliveryError("agy did not finish successfully.")
+        reason = "agy reported a permission denial." if denied else "agy did not finish successfully."
+        raise failure(reason, result.get("error") or result.get("status"))
     try:
         cid = UUID(result.get("conversation_id"))
     except (ValueError, TypeError, AttributeError):
@@ -84,10 +106,27 @@ def delivery(lines, conversation=None, denied=False):
     if not answer.strip():
         reason = "No final reply after a permission denial." if denied else "No completed final agy reply."
         raise DeliveryError(f"{reason} Conversation: {cid}\n{summary}".rstrip())
-    text = f"Conversation: {cid}\n{summary}\nAnswer:\n{answer}"
-    if len(text.encode("utf-8")) > 48 * 1024 or len(text.splitlines()) > 1900:
-        raise DeliveryError(f"Answer too large to deliver intact. Conversation: {cid}")
-    return text
+    return format_reply(cid, summary, answer)
+
+
+def process_failure(run, denied):
+    reason = f"agy exited with code {run.returncode}."
+    # A failed CLI invocation may still provide a terminal JSON diagnostic.
+    try:
+        event = json.loads(run.stdout.rstrip().rsplit(b"\n", 1)[-1])
+        if event.get("event") == "result":
+            event = event["result"]
+        if event.get("error"):
+            return failure(reason, event["error"])
+    except (AttributeError, KeyError, ValueError, RecursionError):
+        pass
+    # Only forward a labeled diagnostic, never the log or a partial response.
+    for line in reversed(run.stderr.decode("utf-8", errors="replace").splitlines()):
+        if re.match(r"^(?:error|fatal)\s*:", line, re.I):
+            return failure(reason, line)
+    if denied:
+        reason += " Possible permission denial."
+    return DeliveryError(reason)
 
 
 def ask(task, conversation=None):
@@ -99,11 +138,9 @@ def ask(task, conversation=None):
     run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=15 * 60)
     if b"print timeout" in run.stderr.lower():
         raise DeliveryError("agy timed out.")
-    denied = re.search(rb"denied|not approved|requires approval|permission required", run.stderr, re.I)
+    denied = re.search(rb"permission (?:auto-)?denied|not approved|requires approval|permission required", run.stderr, re.I)
     if run.returncode:
-        if denied:
-            raise DeliveryError("agy exited after a permission denial.")
-        raise DeliveryError("agy exited unsuccessfully. Check login and permissions.")
+        raise process_failure(run, denied)
     return delivery(run.stdout.splitlines(), conversation, bool(denied))
 
 
@@ -124,8 +161,8 @@ def main():
         message = "agy timed out."
     except KeyboardInterrupt:
         message = "Cancelled."
-    except OSError:
-        message = "Cannot run agy or deliver its answer. Check PATH and the working directory."
+    except OSError as error:
+        message = f"Cannot run agy or deliver its answer: {error.strerror or type(error).__name__}."
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         message = "Invalid or incomplete agy output."
     print(f"Error: {message}", file=sys.stderr)
