@@ -11,7 +11,7 @@ from activity import Activity, DeliveryError
 
 
 INSTRUCTIONS = (
-    "Work read-only. Do not edit files or delegate. Answer in the language of the question.\n\n"
+    "Work read-only. Do not modify files or delegate to other agents. Answer in the language of the question.\n\n"
 )
 
 
@@ -91,7 +91,7 @@ def delivery(lines, conversation=None, denied=False):
 
 
 def ask(task, conversation=None):
-    command = ["agy", "--mode", "plan", "--output-format", "stream-json"]
+    command = ["agy", "--model", "gemini-4-neon-medium", "--output-format", "stream-json"]
     if conversation:
         command.extend(["--conversation", str(conversation)])
     command.extend(["-p", INSTRUCTIONS + task])

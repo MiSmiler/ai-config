@@ -51,7 +51,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_native_markdown_and_launch(self):
         self.assertEqual(self.invoke(), (0, f'Conversation: {self.cid}\n\nAnswer:\nFirst\n```python\n    print(1)\n```\n'))
-        self.assertEqual(self.command, ['agy', '--mode', 'plan', '--output-format', 'stream-json',
+        self.assertEqual(self.command, ['agy', '--model', 'gemini-4-neon-medium', '--output-format', 'stream-json',
                                         '-p', ask_agy.INSTRUCTIONS + 'question'])
         self.assertEqual(self.options['timeout'], 900)
         self.assertEqual(self.options['stdin'], subprocess.DEVNULL)
@@ -60,6 +60,8 @@ class DeliveryTests(unittest.TestCase):
     def test_explicit_resume_only(self):
         self.assertEqual(self.invoke('-r', self.cid)[0], 0)
         self.assertEqual(self.command[self.command.index('--conversation') + 1], self.cid)
+        self.assertNotIn('--mode', self.command)
+        self.assertEqual(self.command[self.command.index('--model') + 1], 'gemini-4-neon-medium')
         self.assertEqual(self.invoke('-r', str(uuid4()))[0], 1)
 
     def test_denied_after_plan(self):
