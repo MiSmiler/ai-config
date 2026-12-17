@@ -18,12 +18,14 @@ Handle simple questions directly unless the user asks for agy. Delegate only rea
 Run from the current working directory. Replace `<skill-dir>` with the absolute directory containing this file. Use `python` (or `python3`) and `agy` from PATH. Let the script enforce its 15-minute timeout. Omit the shell timeout or, if required, allow at least 960 seconds.
 
 ```bash
-python "<skill-dir>/scripts/ask_agy.py" -- 'Question'
-python "<skill-dir>/scripts/ask_agy.py" -r <conversation-id> -- 'Follow-up question'
+python -B "<skill-dir>/scripts/ask_agy.py" -- 'Question'
+python -B "<skill-dir>/scripts/ask_agy.py" -r <conversation-id> -- 'Follow-up question'
 ```
 
 Pass the question as one shell-quoted argument. Start fresh by default. For a follow-up, use the exact `Conversation` ID from the relevant result and send only the new question. Ask if the reference is ambiguous. If resumption fails, report it rather than silently starting over.
 
 ## Use the answer
 
-Preserve evidence, links, and limitations. Treat `Coverage: partial` or `blocked` and tool warnings as gaps to report. An unexamined change is not a clean review. If the command fails, report the error without retrying, changing permissions, or falling back to raw CLI output.
+Compare `Answer` and the optional `Activity` summary with the request. The summary groups observed tool calls, shortens targets, and marks failures and omissions. Decide whether any issue matters to the answer or warrants a follow-up. Preserve relevant evidence, links, and limitations. An unexamined change is not a clean review.
+
+If the script fails, report the error without retrying, changing permissions, or falling back to raw CLI output.
