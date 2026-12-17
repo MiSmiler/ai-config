@@ -1,4 +1,4 @@
-# My AI Toolbox
+# AI Config
 
 Self-used skills for the `pi` coding agent, plus the prompts and extensions built around them.
 
