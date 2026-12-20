@@ -1,6 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isKeyRelease, matchesKey, type TuiAltScreen } from "@earendil-works/pi-tui";
 
+const copyKey = process.platform === "darwin" ? "super+c" : "ctrl+c";
+
 export default function ctrlCCopy(pi: ExtensionAPI) {
     pi.on("session_start", (_event, ctx) => {
         if (ctx.mode !== "tui") return;
@@ -8,7 +10,7 @@ export default function ctrlCCopy(pi: ExtensionAPI) {
         // A zero-line widget gives us Pi's live renderer without replacing the editor.
         ctx.ui.setWidget("ctrl-c-copy", (tui) => {
             const dispose = ctx.ui.onTerminalInput((data) => {
-                if (tui.mode !== "fullscreen" || !matchesKey(data, "ctrl+c") || isKeyRelease(data)) return;
+                if (tui.mode !== "fullscreen" || !matchesKey(data, copyKey) || isKeyRelease(data)) return;
                 const screen = tui as TuiAltScreen;
                 if (!screen.hasActiveSelection()) return;
 
