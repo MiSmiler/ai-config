@@ -1,21 +1,21 @@
 # AI Config
 
-Self-used skills for the `pi` coding agent, plus the prompts and extensions built around them.
+My personal setup for the Pi coding agent, with skills, extensions, prompt templates, and themes I use in day-to-day development.
 
-## Skills
+## Highlights
 
-- **[coding](./skills/utilities/coding/SKILL.md)** — The rules for code a human brain can hold; it fires on every code change and every code design, in any language or file. Adapted from [cognitive-load](https://github.com/zakirullin/cognitive-load/blob/main/README.agents.md) by Artem Zakirullin (CC BY 4.0).
-- **[report-issues](./skills/utilities/report-issues/SKILL.md)** — Interviews you to sharpen a problem into a well-formed GitHub issue, then files it; it never proposes a fix.
-- **[to-pr](./skills/utilities/to-pr/SKILL.md)** — Creates the PR for the current branch with its issue linkage, or audits the linkage of a PR that already exists.
-- **[setup-tickets-repo](./skills/workflow/setup-tickets-repo/SKILL.md)** — Gives a code repo a `.tickets/` worktree of the shared tickets repo.
-- **[manage-tickets](./skills/utilities/manage-tickets/SKILL.md)** — Routes ticket work to `.tickets/README.md`, the rulebook of the shared tickets repo.
-- **[grill-me-matt](./skills/mattpocock/grill-me-matt/SKILL.md)** — User-invoked entry point that delegates to `grilling` to sharpen a plan or design.
-- **[grilling](./skills/mattpocock/grilling/SKILL.md)** — Model-invoked interview discipline (design tree, frontier, rounds) that can be triggered directly or invoked by other skills. Forked from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT).
-- **[writing-for-agents](./skills/mattpocock/writing-for-agents/SKILL.md)** — The rules for writing any document an agent reads: skills, `AGENTS.md`, docs, prompts. Forked from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT).
+- **[Write Guard](./pi_extensions/README.md#write-guard)** — Ask before Pi’s `write` or `edit` tools modify files outside approved locations in the TUI. This is not a sandbox.
+- **[Ask agy](./skills/utilities/ask-agy/SKILL.md)** — Delegate a read-only question or independent review to the Antigravity CLI.
+- **[JJ Tidy](./skills/jj/jj-tidy/SKILL.md)** — Organize Jujutsu changes into atomic commits and advance the target bookmark.
+- **[Grilling](./skills/mattpocock/grilling/SKILL.md)** — Stress-test a plan through a series of focused questions. Adapted from [mattpocock/skills](./skills/mattpocock/README.md) (MIT).
 
-## Also here
+## Try Write Guard
 
-- **`prompts/`** — pi prompt templates: `/summary-for-next`, `/git-commit-staged`, `/git-message`.
-- **`pi_extensions/`** — source for self-developed and forked pi extensions, installed by absolute path rather than discovered; the install steps are in [the extension README](./pi_extensions/README.md).
-- **`DEV_AGENTS.md`** — agent instructions for development in this repo.
-- **`USER_AGENTS.md`** — my user-level set: copy it to `~/.pi/agent/AGENTS.md` so it applies to every repo (language, Markdown formatting, presenting options).
+With Pi and Node.js installed, run these commands from the repository root:
+
+```sh
+pi -e ./pi_extensions/write-guard.ts              # Load the extension for one session
+node --test pi_extensions/tests/write-guard.test.ts  # Run its tests
+```
+
+See the [extension guide](./pi_extensions/README.md) for installation and configuration.
