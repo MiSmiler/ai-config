@@ -6,7 +6,7 @@ My personal setup for the Pi coding agent, with skills, extensions, prompt templ
 
 - **[Write Guard](./pi_extensions/README.md#write-guard)** — Ask before Pi’s `write` or `edit` tools modify files outside approved locations in the TUI. This is not a sandbox.
 - **[Ask agy](./skills/utilities/ask-agy/SKILL.md)** — Delegate a read-only question or independent review to the Antigravity CLI.
-- **[JJ Tidy](./skills/jj/jj-tidy/SKILL.md)** — Organize Jujutsu changes into atomic commits and advance the target bookmark.
+- **[JJ Tidy](./skills/jj/jj-tidy/SKILL.md)** — Audit a Jujutsu stack and repair change boundaries or descriptions. Advance bookmarks only on request.
 - **[Grilling](./skills/mattpocock/grilling/SKILL.md)** — Stress-test a plan through a series of focused questions. Adapted from [mattpocock/skills](./skills/mattpocock/README.md) (MIT).
 
 ## Try Write Guard
